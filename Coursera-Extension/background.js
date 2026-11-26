@@ -457,6 +457,159 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         return;
       }
 
+      if (
+        request.action === "FILL_CODE_EDITOR_MAIN_WORLD" &&
+        sender?.tab?.id &&
+        request.markerId
+      ) {
+        const execResults = await chrome.scripting.executeScript({
+          target: { tabId: sender.tab.id },
+          world: "MAIN",
+          args: [String(request.markerId), String(request.text || "")],
+          func: async (markerId, rawCode) => {
+            const el = document.querySelector(
+              `[data-coursera-code-id="${markerId}"]`,
+            );
+            if (!el) return { ok: false };
+
+            const codeText = String(rawCode || "").trim();
+            if (!codeText) return { ok: false };
+
+            // 1. CodeMirror 5 (.CodeMirror.setValue)
+            const cm5Node = el.CodeMirror
+              ? el
+              : el.querySelector?.(".CodeMirror");
+            if (cm5Node?.CodeMirror?.setValue) {
+              cm5Node.CodeMirror.focus?.();
+              cm5Node.CodeMirror.setValue(codeText);
+              cm5Node.CodeMirror.save?.();
+              await new Promise((r) => setTimeout(r, 60));
+              return { ok: true, via: "codemirror5" };
+            }
+
+            // 2. CodeMirror 6 (EditorView dispatch)
+            const cm6Content =
+              (el.cmView?.view && el) ||
+              el.querySelector?.(".cm-content") ||
+              el.querySelector?.(".cm-editor");
+            const cm6View =
+              cm6Content?.cmView?.view ||
+              cm6Content?.parentElement?.cmView?.view;
+            if (cm6View?.state && typeof cm6View.dispatch === "function") {
+              cm6View.focus?.();
+              cm6View.dispatch({
+                changes: {
+                  from: 0,
+                  to: cm6View.state.doc.length,
+                  insert: codeText,
+                },
+              });
+              await new Promise((r) => setTimeout(r, 60));
+              return { ok: true, via: "codemirror6" };
+            }
+
+            // 3. Ace Editor
+            const aceNode = el.classList?.contains("ace_editor")
+              ? el
+              : el.querySelector?.(".ace_editor");
+            const aceInstance =
+              aceNode?.env?.editor ||
+              (aceNode && typeof window.ace?.edit === "function"
+                ? window.ace.edit(aceNode)
+                : null);
+            if (aceInstance && typeof aceInstance.setValue === "function") {
+              aceInstance.setValue(codeText, 1);
+              aceInstance.clearSelection?.();
+              await new Promise((r) => setTimeout(r, 60));
+              return { ok: true, via: "ace" };
+            }
+
+            // 4. Monaco Editor (qua global registry hoặc React Fiber)
+            const monacoNode = el.classList?.contains("monaco-editor")
+              ? el
+              : el.querySelector?.(".monaco-editor") || el;
+
+            const findMonacoController = (domNode) => {
+              if (typeof window.monaco?.editor?.getEditors === "function") {
+                const matched = window.monaco.editor
+                  .getEditors()
+                  .find((ed) => {
+                    const dom = ed?.getDomNode?.();
+                    return (
+                      dom &&
+                      (dom === domNode ||
+                        domNode.contains(dom) ||
+                        dom.contains(domNode))
+                    );
+                  });
+                if (matched && typeof matched.setValue === "function") {
+                  return matched;
+                }
+              }
+
+              const fiberKey = Object.keys(domNode).find(
+                (k) =>
+                  k.startsWith("__reactFiber$") ||
+                  k.startsWith("__reactInternalInstance$"),
+              );
+              let fiber = fiberKey ? domNode[fiberKey] : null;
+              for (let depth = 0; fiber && depth < 40; depth++) {
+                const sn = fiber.stateNode;
+                if (sn && typeof sn.editor?.setValue === "function") {
+                  return sn.editor;
+                }
+                let hook = fiber.memoizedState;
+                for (let h = 0; hook && h < 20; h++) {
+                  const ms = hook.memoizedState;
+                  const cand = ms?.current || ms;
+                  if (
+                    cand &&
+                    typeof cand.setValue === "function" &&
+                    typeof cand.getModel === "function"
+                  ) {
+                    return cand;
+                  }
+                  hook = hook.next;
+                }
+                fiber = fiber.return;
+              }
+              return null;
+            };
+
+            const monacoCtrl =
+              findMonacoController(monacoNode) || findMonacoController(el);
+            if (monacoCtrl) {
+              monacoCtrl.focus?.();
+              monacoCtrl.setValue(codeText);
+              await new Promise((r) => setTimeout(r, 80));
+              return { ok: true, via: "monaco" };
+            }
+
+            // 5. Fallback qua inputarea / cm-content paste
+            const focusTarget =
+              el.querySelector?.(
+                "textarea.inputarea, textarea.ace_text-input, .cm-content, textarea",
+              ) || el;
+            focusTarget.focus?.();
+            document.execCommand?.("selectAll", false, null);
+            const dt = new DataTransfer();
+            dt.setData("text/plain", codeText);
+            focusTarget.dispatchEvent(
+              new ClipboardEvent("paste", {
+                bubbles: true,
+                cancelable: true,
+                clipboardData: dt,
+              }),
+            );
+            await new Promise((r) => setTimeout(r, 80));
+            return { ok: true, via: "codePasteFallback" };
+          },
+        });
+
+        sendResponse(execResults?.[0]?.result || { ok: false });
+        return;
+      }
+
       sendResponse({ ok: false, error: "Hành động không được hỗ trợ." });
     } catch (err) {
       sendResponse({

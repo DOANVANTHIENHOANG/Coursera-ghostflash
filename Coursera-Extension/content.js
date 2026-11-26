@@ -8,8 +8,13 @@ const ALL_QUESTION_BLOCKS_SELECTOR = [
   '[data-testid*="ShortAnswer"]',
   '[data-testid*="RegexQuestion"]',
   '[data-testid*="NumericQuestion"]',
+  '[data-testid*="CodeExpression"]',
+  '[data-testid*="CodeQuestion"]',
   ".rc-FormPartsQuestion",
 ].join(", ");
+
+const CODE_BLOCK_SELECTOR =
+  ".CodeMirror, .cm-editor, .monaco-editor, .ace_editor, .rc-CodeBlock";
 
 // Khóa đồng bộ chống xung đột (ngăn Auto-Runner và nút Giải Bài bấm tay chạy đè lên nhau gây nộp trùng 2 lần!)
 let activeSolvePromise = null;
@@ -99,7 +104,7 @@ async function scanAndOpenAllModuleChallenges() {
 
       const hasSuccessIcon =
         link.querySelector('[data-testid="learn-item-success-icon"]') !==
-          null ||
+        null ||
         parentContainer.querySelector(
           '[data-testid="learn-item-success-icon"]',
         ) !== null;
@@ -160,17 +165,253 @@ function findQuestionBlocks() {
 
     const hasInteractive =
       findRichTextEditor(block) !== null ||
+      findStandardTextInput(block) !== null ||
+      findEditableCodeEditor(block) !== null ||
       block.querySelector(
-        'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], textarea:not([aria-hidden="true"]), input[type="text"]:not([aria-hidden="true"]), input[type="number"]:not([aria-hidden="true"])',
+        'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]',
       ) !== null;
 
     return hasInteractive;
   });
 }
 
+function normalizeCodeLineText(str) {
+  return String(str || "")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\u00A0/g, " ")
+    .replace(/[ \t]+$/g, "");
+}
+
+function extractSingleCodeWidgetText(widget) {
+  if (!widget || typeof widget.querySelectorAll !== "function") return "";
+
+  const monacoLines = Array.from(widget.querySelectorAll(".view-line"));
+  if (monacoLines.length > 0) {
+    const sorted = monacoLines.toSorted(
+      (a, b) =>
+        (parseFloat(a.style?.top) || 0) - (parseFloat(b.style?.top) || 0),
+    );
+    return sorted
+      .map((l) => normalizeCodeLineText(l.textContent))
+      .join("\n")
+      .trim();
+  }
+
+  const cm5Lines = Array.from(widget.querySelectorAll(".CodeMirror-line"));
+  if (cm5Lines.length > 0) {
+    return cm5Lines
+      .map((l) => normalizeCodeLineText(l.textContent))
+      .join("\n")
+      .trim();
+  }
+
+  const cm6Lines = Array.from(widget.querySelectorAll(".cm-line"));
+  if (cm6Lines.length > 0) {
+    return cm6Lines
+      .map((l) => normalizeCodeLineText(l.textContent))
+      .join("\n")
+      .trim();
+  }
+
+  const aceLines = Array.from(widget.querySelectorAll(".ace_line"));
+  if (aceLines.length > 0) {
+    return aceLines
+      .map((l) => normalizeCodeLineText(l.textContent))
+      .join("\n")
+      .trim();
+  }
+
+  if (typeof widget.cloneNode === "function") {
+    const clone = widget.cloneNode(true);
+    clone
+      .querySelectorAll?.(
+        ".CodeMirror-gutters, .CodeMirror-linenumber, .cm-gutters, .ace_gutter, .line-numbers, .margin-view-overlays, textarea, style, script",
+      )
+      .forEach((n) => n.remove?.());
+    return String(clone.innerText ?? clone.textContent ?? "")
+      .replace(/[\u200B-\u200D\uFEFF]/g, "")
+      .replace(/\u00A0/g, " ")
+      .trim();
+  }
+
+  return normalizeCodeLineText(widget.innerText ?? widget.textContent ?? "").trim();
+}
+
+/**
+ * Trích xuất văn bản sạch kết hợp đầy đủ nội dung các ô Code (SQL, Python, Bash... trên Monaco / CodeMirror / Ace)
+ * mà không bị dính số dòng (gutter line numbers) hay ký tự ẩn \u200B / &nbsp;
+ */
+function extractCleanTextWithCode(rootNode, preserveCodeLineBreaks = true) {
+  if (!rootNode) return "";
+
+  const hasCodeStructure =
+    Boolean(rootNode.matches?.(`${CODE_BLOCK_SELECTOR}, pre, code`)) ||
+    Boolean(rootNode.querySelector?.(`${CODE_BLOCK_SELECTOR}, pre, code`));
+
+  if (!hasCodeStructure) {
+    const plain = String(rootNode.innerText ?? rootNode.textContent ?? "")
+      .replace(/[\u200B-\u200D\uFEFF]/g, "")
+      .replace(/\u00A0/g, " ");
+    let cleaned = preserveCodeLineBreaks
+      ? plain
+        .split(/\r?\n/)
+        .map((l) => l.replace(/\s+/g, " ").trim())
+        .filter(Boolean)
+        .join("\n")
+      : plain.replace(/\s+/g, " ").trim();
+
+    if (!cleaned && typeof rootNode.querySelector === "function") {
+      const iframe = rootNode.querySelector("iframe");
+      try {
+        const iframeText = iframe?.contentDocument?.body?.innerText || "";
+        if (iframeText.trim()) {
+          cleaned = iframeText.replace(/\s+/g, " ").trim();
+        }
+      } catch (_) { }
+    }
+    return cleaned;
+  }
+
+  if (typeof rootNode.cloneNode !== "function") {
+    return extractSingleCodeWidgetText(rootNode);
+  }
+
+  const clone = rootNode.cloneNode(true);
+  const rawWidgets = Array.from(
+    clone.querySelectorAll?.(
+      ".monaco-editor, .CodeMirror, .cm-editor, .ace_editor",
+    ) || [],
+  );
+  const topWidgets = rawWidgets.filter(
+    (w) => !rawWidgets.some((other) => other !== w && other.contains?.(w)),
+  );
+
+  topWidgets.forEach((w) => {
+    const codeStr = extractSingleCodeWidgetText(w);
+    const replacement = (clone.ownerDocument || document).createElement("pre");
+    replacement.textContent = `\n${codeStr}\n`;
+    w.replaceWith?.(replacement);
+  });
+
+  clone
+    .querySelectorAll?.(
+      ".CodeMirror-gutters, .CodeMirror-linenumber, .cm-gutters, .ace_gutter, .line-numbers, .margin-view-overlays, textarea, style, script",
+    )
+    .forEach((n) => n.remove?.());
+
+  const rawCombined = String(clone.textContent || clone.innerText || "")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\u00A0/g, " ");
+
+  const lines = rawCombined
+    .split(/\r?\n/)
+    .map((l) => l.replace(/[ \t]+$/g, ""))
+    .filter((l, idx, arr) => {
+      if (l.trim().length > 0) return true;
+      return idx > 0 && idx < arr.length - 1 && arr[idx - 1].trim().length > 0;
+    });
+
+  const joined = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return preserveCodeLineBreaks ? joined : joined.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Tìm ô nhập văn bản đơn giản (<textarea>, <input type="text|number">),
+ * LOẠI BỎ hoàn toàn các <textarea> ẩn/readonly nội bộ của Monaco, CodeMirror, Ace và khối đề bài!
+ */
+function findStandardTextInput(block) {
+  if (!block || typeof block.querySelectorAll !== "function") return null;
+
+  const candidates = Array.from(
+    block.querySelectorAll(
+      "textarea:not([aria-hidden='true']), input[type='text']:not([aria-hidden='true']), input[type='number']:not([aria-hidden='true'])",
+    ),
+  );
+
+  for (const inp of candidates) {
+    if (
+      inp.disabled ||
+      inp.readOnly ||
+      inp.hasAttribute?.("readonly") ||
+      inp.getAttribute?.("aria-readonly") === "true"
+    ) {
+      continue;
+    }
+    if (
+      inp.classList?.contains("inputarea") ||
+      inp.classList?.contains("ace_text-input")
+    ) {
+      continue;
+    }
+    if (
+      inp.closest?.(
+        `${CODE_BLOCK_SELECTOR}, [data-testid="cml-viewer"], .rc-Option, [role="radio"], [role="checkbox"], [role="radiogroup"]`,
+      )
+    ) {
+      continue;
+    }
+    return inp;
+  }
+
+  return null;
+}
+
+/**
+ * Nhận diện ô soạn thảo Code thực sự cho phép nhập đáp án (SQL / CodeExpression trên Monaco, CodeMirror, Ace),
+ * phân biệt chặt chẽ với các khung hiển thị code chỉ-đọc (readOnly) nằm trong đề bài hoặc phương án A/B/C/D!
+ */
+function findEditableCodeEditor(block) {
+  if (!block || typeof block.querySelectorAll !== "function") return null;
+
+  const rawEditors = Array.from(
+    block.querySelectorAll(
+      ".monaco-editor, .CodeMirror, .cm-editor, .ace_editor",
+    ),
+  );
+  const topEditors = rawEditors.filter(
+    (ed) => !rawEditors.some((other) => other !== ed && other.contains?.(ed)),
+  );
+
+  for (const ed of topEditors) {
+    if (
+      ed.closest?.(
+        '[data-testid="cml-viewer"], .rc-Option, label, [role="radio"], [role="checkbox"], [role="radiogroup"]',
+      )
+    ) {
+      continue;
+    }
+    if (
+      ed.classList?.contains("CodeMirror-readonly") ||
+      ed.classList?.contains("readOnly") ||
+      ed.getAttribute?.("aria-readonly") === "true"
+    ) {
+      continue;
+    }
+
+    const innerTextbox = ed.querySelector?.(
+      '.cm-content, [role="textbox"], textarea',
+    );
+    if (
+      innerTextbox &&
+      (innerTextbox.readOnly === true ||
+        innerTextbox.disabled === true ||
+        innerTextbox.hasAttribute?.("readonly") ||
+        innerTextbox.getAttribute?.("aria-readonly") === "true" ||
+        innerTextbox.getAttribute?.("contenteditable") === "false")
+    ) {
+      continue;
+    }
+
+    return ed;
+  }
+
+  return null;
+}
+
 /**
  * Nhận diện MỌI loại khung soạn thảo Rich Text của Coursera (có thanh công cụ B, I, Σ, danh sách...):
  * Bao gồm TipTap / ProseMirror, Slate.js (CML), CKEditor, Quill, Lexical và mọi thẻ [contenteditable] / [role="textbox"]
+ * (Loại trừ tuyệt đối các code viewer Monaco / CodeMirror / Ace và vùng chỉ-đọc cml-viewer)
  */
 function findRichTextEditor(block) {
   if (!block || typeof block.querySelectorAll !== "function") return null;
@@ -188,6 +429,19 @@ function findRichTextEditor(block) {
     const ce = el.getAttribute?.("contenteditable");
     if (ce === "false") continue;
     if (el.getAttribute?.("aria-hidden") === "true") continue;
+    if (
+      el.getAttribute?.("aria-readonly") === "true" ||
+      el.hasAttribute?.("readonly")
+    ) {
+      continue;
+    }
+    if (
+      el.closest?.(
+        `${CODE_BLOCK_SELECTOR}, [data-testid="cml-viewer"], .rc-Option, label, [role="radio"], [role="checkbox"], [role="radiogroup"]`,
+      )
+    ) {
+      continue;
+    }
 
     // Bỏ qua thẻ con nếu đã có thẻ soạn thảo cha bao ngoài
     const hasEditableAncestor = candidates.some(
@@ -211,24 +465,75 @@ function findRichTextEditor(block) {
     }
   }
 
-  // Dự phòng trường hợp editor nằm trong iframe cùng miền
-  const iframe = block.querySelector?.("iframe");
-  try {
-    const iframeBody = iframe?.contentDocument?.body;
+  // Dự phòng trường hợp editor nằm trong iframe cùng miền (ngoài vùng đề bài/phương án)
+  const iframes = Array.from(block.querySelectorAll?.("iframe") || []);
+  for (const iframe of iframes) {
     if (
-      iframeBody &&
-      (iframeBody.isContentEditable ||
-        iframeBody.getAttribute?.("contenteditable") === "true")
+      iframe.closest?.(
+        `${CODE_BLOCK_SELECTOR}, [data-testid="cml-viewer"], .rc-Option, label, [role="radio"], [role="checkbox"]`,
+      )
     ) {
-      return iframeBody;
+      continue;
     }
-  } catch (_) {}
+    try {
+      const iframeBody = iframe?.contentDocument?.body;
+      if (
+        iframeBody &&
+        (iframeBody.isContentEditable ||
+          iframeBody.getAttribute?.("contenteditable") === "true")
+      ) {
+        return iframeBody;
+      }
+    } catch (_) { }
+  }
 
   return null;
 }
 
 /**
- * Trích xuất danh sách phương án lựa chọn (hỗ trợ CẢ giao diện cũ .rc-Option LẪN giao diện Coursera CDS mới!)
+ * Tìm thẻ bao trọn 1 phương án lựa chọn (bao gồm cả trường hợp nút Radio nằm bên trái
+ * còn khung Code SQL / Monaco / CodeMirror nằm ở cột anh em bên phải ngoài thẻ <label>!)
+ */
+function resolveOptionContainer(input, allInputs, block) {
+  let best =
+    (typeof input.closest === "function" &&
+      (input.closest(".rc-Option") || input.closest("label"))) ||
+    input.parentElement ||
+    input;
+
+  let curr = input.parentElement;
+  while (curr && curr !== block && (!block.contains || block.contains(curr))) {
+    const containedInputs = allInputs.filter(
+      (other) => curr === other || curr.contains?.(other),
+    ).length;
+    if (containedInputs > 1) break;
+
+    const role = (curr.getAttribute?.("role") || "").toLowerCase();
+    const tag = (curr.tagName || "").toUpperCase();
+    if (role === "radiogroup" || role === "group" || tag === "FIELDSET") {
+      break;
+    }
+
+    const hasMainPrompt =
+      curr.querySelector?.('[id*="prompt-"], [data-testid*="prompt"], legend') !==
+      null;
+    if (hasMainPrompt) break;
+
+    // Với câu chỉ có duy nhất 1 checkbox (Self-Assessment), dừng lại ngay khi khung hiện tại đã có đủ nội dung chữ
+    if (allInputs.length === 1 && extractCleanTextWithCode(best, false).length > 0) {
+      break;
+    }
+
+    best = curr;
+    curr = curr.parentElement;
+  }
+
+  return best;
+}
+
+/**
+ * Trích xuất danh sách phương án lựa chọn (hỗ trợ CẢ giao diện cũ .rc-Option, giao diện Coursera CDS mới,
+ * LẪN các phương án chứa khối lệnh SQL / Code Editor Monaco / CodeMirror / Ace!)
  */
 function extractChoiceOptions(block) {
   const letters = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
@@ -245,23 +550,26 @@ function extractChoiceOptions(block) {
 
   if (rawInputs.length > 0) {
     rawInputs.forEach((input, idx) => {
-      const container =
-        (typeof input.closest === "function" &&
-          (input.closest(".rc-Option") ||
-            input.closest("label") ||
-            input.closest('[class*="Option"]'))) ||
-        input.parentElement ||
-        input;
+      const container = resolveOptionContainer(input, rawInputs, block);
 
-      const textElem =
-        container.querySelector?.('[data-testid="cml-viewer"]') ||
+      const hasCodeBlockInContainer = Boolean(
+        container.querySelector?.(`${CODE_BLOCK_SELECTOR}, pre`),
+      );
+      const textElem = !hasCodeBlockInContainer
+        ? container.querySelector?.('[data-testid="cml-viewer"]') ||
         container.querySelector?.(".cds-checkboxAndRadio-labelText") ||
-        container.querySelector?.('[class*="labelText"]');
+        container.querySelector?.('[class*="labelText"]')
+        : null;
 
-      const rawText = textElem
-        ? textElem.innerText
-        : container.innerText || input.getAttribute("aria-label") || "";
-      const text = String(rawText).replace(/\s+/g, " ").trim();
+      let text = textElem
+        ? extractCleanTextWithCode(textElem, true)
+        : extractCleanTextWithCode(container, true);
+
+      if (!text) {
+        text =
+          extractCleanTextWithCode(container, true) ||
+          String(input.getAttribute("aria-label") || "").trim();
+      }
 
       if (text) {
         optionsData.push({
@@ -281,18 +589,23 @@ function extractChoiceOptions(block) {
   // Ưu tiên 2: Hỗ trợ các phần tử .rc-Option hoặc custom ARIA [role="radio" / "checkbox"] không dùng thẻ <input>
   const fallbackContainers = Array.from(
     block.querySelectorAll('.rc-Option, [role="radio"], [role="checkbox"]'),
-  );
+  ).filter((opt) => !opt.closest?.('[role="toolbar"]'));
 
   fallbackContainers.forEach((opt, idx) => {
     const input = opt.querySelector?.(
       'input[type="radio"], input[type="checkbox"]',
     );
-    const textElem =
-      opt.querySelector?.('[data-testid="cml-viewer"]') ||
-      opt.querySelector?.(".cds-checkboxAndRadio-labelText");
-    const text = String(textElem ? textElem.innerText : opt.innerText || "")
-      .replace(/\s+/g, " ")
-      .trim();
+    const hasCodeBlock = Boolean(
+      opt.querySelector?.(`${CODE_BLOCK_SELECTOR}, pre`),
+    );
+    const textElem = !hasCodeBlock
+      ? opt.querySelector?.('[data-testid="cml-viewer"]') ||
+      opt.querySelector?.(".cds-checkboxAndRadio-labelText")
+      : null;
+
+    const text =
+      (textElem ? extractCleanTextWithCode(textElem, true) : "") ||
+      extractCleanTextWithCode(opt, true);
 
     if (text) {
       optionsData.push({
@@ -308,8 +621,8 @@ function extractChoiceOptions(block) {
 }
 
 /**
- * Trích xuất ĐẦY ĐỦ tất cả các đoạn văn của đề bài (đặc biệt quan trọng với câu "Được chấm điểm bởi AI" có nhiều đoạn yêu cầu)
- * đồng thời loại bỏ vùng phương án A/B/C/D và loại bỏ vùng khung soạn thảo Rich Text
+ * Trích xuất ĐẦY ĐỦ tất cả các đoạn văn & khối code của đề bài (đặc biệt quan trọng với câu SQL/Code và AI-Graded)
+ * đồng thời loại bỏ vùng phương án A/B/C/D và loại bỏ vùng khung soạn thảo trả lời
  */
 function extractQuestionPrompt(block, optionsData = [], editorElem = null) {
   const optionContainers = optionsData.map((o) => o.container).filter(Boolean);
@@ -347,7 +660,7 @@ function extractQuestionPrompt(block, optionsData = [], editorElem = null) {
 
   if (topViewers.length > 0) {
     const combined = topViewers
-      .map((v) => (v.innerText || "").trim())
+      .map((v) => extractCleanTextWithCode(v, true))
       .filter(Boolean)
       .join("\n");
     if (combined) return combined;
@@ -356,27 +669,24 @@ function extractQuestionPrompt(block, optionsData = [], editorElem = null) {
   const directPrompt = block.querySelector(
     '[id*="prompt-"], [data-testid*="prompt"], legend',
   );
-  if (
-    directPrompt &&
-    !isInsideExcluded(directPrompt) &&
-    directPrompt.innerText?.trim()
-  ) {
-    return directPrompt.innerText.trim();
+  if (directPrompt && !isInsideExcluded(directPrompt)) {
+    const cleanedDirect = extractCleanTextWithCode(directPrompt, true);
+    if (cleanedDirect) return cleanedDirect;
   }
 
-  const fullLines = String(block.innerText || "")
+  const fullLines = extractCleanTextWithCode(block, true)
     .split("\n")
     .map((l) => l.trim())
     .filter(
       (l) =>
         l &&
         !/^\d+\s*(điểm|point|points)$/i.test(l) &&
-        !/nhập văn bản tại đây|enter text here|được chấm điểm bởi ai|graded by ai/i.test(
+        !/nhập văn bản tại đây|enter text here|được chấm điểm bởi ai|graded by ai|bạn chưa trả lời câu hỏi này/i.test(
           l,
         ),
     );
 
-  return fullLines.slice(0, 4).join("\n") || "Câu hỏi thực hành";
+  return fullLines.slice(0, 6).join("\n") || "Câu hỏi thực hành";
 }
 
 async function handleAssignmentAutoRun(options = {}) {
@@ -487,7 +797,7 @@ window.addEventListener("load", () => {
     }, 1200);
   }
 
-  handleAssignmentAutoRun().catch(() => {});
+  handleAssignmentAutoRun().catch(() => { });
 });
 
 async function runCourseraBatchSolve() {
@@ -529,24 +839,57 @@ async function runCourseraBatchSolve() {
     const qNumber = qIndex + 1;
     const testId = block.getAttribute("data-testid") || "";
 
-    const richEditor = findRichTextEditor(block);
-    const textarea = !richEditor
-      ? block.querySelector(
-          "textarea:not([aria-hidden='true']), input[type='text']:not([aria-hidden='true']), input[type='number']:not([aria-hidden='true'])",
-        )
-      : null;
+    // ƯU TIÊN SỐ 1: Kiểm tra phương án trắc nghiệm (Radio / Checkbox) TRƯỚC TIÊN
+    // để các câu hỏi SQL / Code có nhúng Monaco / CodeMirror bên trong đáp án A/B/C/D không bao giờ bị nhận nhầm thành ô tự luận!
+    const optionsData = extractChoiceOptions(block);
+    const richEditor =
+      optionsData.length === 0 ? findRichTextEditor(block) : null;
+    const textarea =
+      optionsData.length === 0 && !richEditor
+        ? findStandardTextInput(block)
+        : null;
+    const codeEditor =
+      optionsData.length === 0 && !richEditor && !textarea
+        ? findEditableCodeEditor(block)
+        : null;
 
-    const optionsData =
-      !richEditor && !textarea ? extractChoiceOptions(block) : [];
-    const questionText = extractQuestionPrompt(block, optionsData, richEditor);
+    const activeAnswerEditor = richEditor || textarea || codeEditor || null;
+    const questionText = extractQuestionPrompt(
+      block,
+      optionsData,
+      activeAnswerEditor,
+    );
 
     const isCheckboxQuestion =
       /Checkbox/i.test(testId) ||
       block.querySelector('input[type="checkbox"], [role="checkbox"]') !==
-        null ||
+      null ||
       /select all that apply|chọn tất cả/i.test(questionText);
 
-    if (richEditor) {
+    if (optionsData.length > 0) {
+      const questionType = isCheckboxQuestion ? "CHECKBOX" : "RADIO";
+      const typeHint = isCheckboxQuestion
+        ? "(CHỌN NHIỀU ĐÁP ÁN - Select all that apply)"
+        : "(CHỈ CHỌN 1 ĐÁP ÁN ĐÚNG)";
+
+      const optionsTextBlock = optionsData
+        .map((opt) => {
+          const indented = String(opt.text || "")
+            .split("\n")
+            .map((line, idx) => (idx === 0 ? line : `     ${line}`))
+            .join("\n");
+          return `  ${opt.letter}. ${indented}`;
+        })
+        .join("\n");
+
+      collectedQuestions.push({
+        qNumber,
+        type: questionType,
+        options: optionsData,
+      });
+
+      compiledPromptText += `Câu ${qNumber} ${typeHint}: ${questionText}\n${optionsTextBlock}\n\n`;
+    } else if (richEditor) {
       collectedQuestions.push({
         qNumber,
         type: "RICH_TEXT",
@@ -561,24 +904,15 @@ async function runCourseraBatchSolve() {
         textareaElem: textarea,
         container: block,
       });
-      compiledPromptText += `Câu ${qNumber} (ĐIỀN VĂN BẢN TỰ LUẬN): ${questionText}\n\n`;
-    } else if (optionsData.length > 0) {
-      const questionType = isCheckboxQuestion ? "CHECKBOX" : "RADIO";
-      const typeHint = isCheckboxQuestion
-        ? "(CHỌN NHIỀU ĐÁP ÁN - Select all that apply)"
-        : "(CHỈ CHỌN 1 ĐÁP ÁN ĐÚNG)";
-
-      const optionsTextBlock = optionsData
-        .map((opt) => `  ${opt.letter}. ${opt.text}`)
-        .join("\n");
-
+      compiledPromptText += `Câu ${qNumber} (ĐIỀN CÂU TRẢ LỜI NGẮN / VĂN BẢN): ${questionText}\n\n`;
+    } else if (codeEditor) {
       collectedQuestions.push({
         qNumber,
-        type: questionType,
-        options: optionsData,
+        type: "CODE_EDITOR",
+        codeEditorElem: codeEditor,
+        container: block,
       });
-
-      compiledPromptText += `Câu ${qNumber} ${typeHint}: ${questionText}\n${optionsTextBlock}\n\n`;
+      compiledPromptText += `Câu ${qNumber} (ĐIỀN TRUY VẤN SQL / ĐOẠN CODE TRỰC TIẾP): ${questionText}\n\n`;
     }
   });
 
@@ -586,14 +920,15 @@ async function runCourseraBatchSolve() {
     return "❌ Không trích xuất được câu hỏi hợp lệ!";
   }
 
-  // Prompt chuẩn xác cho cả trắc nghiệm, tự đánh giá (Self-Assessment) và câu tự luận chấm điểm bởi AI (AI-Graded)
+  // Prompt chuẩn xác cho cả trắc nghiệm (kể cả trắc nghiệm SQL/Code), tự đánh giá, tự luận AI-Graded và ô nhập Code trực tiếp
   const finalPrompt = `Giải bài tập Coursera (Chủ đề trang: ${pageTitle}).
 QUY TẮC:
-1. Câu (CHỈ CHỌN 1 ĐÁP ÁN ĐÚNG): "dap_an" là 1 chữ cái in hoa (VD: "B").
+1. Câu (CHỈ CHỌN 1 ĐÁP ÁN ĐÚNG): "dap_an" là 1 chữ cái in hoa (VD: "D").
 2. Câu (CHỌN NHIỀU ĐÁP ÁN - Select all that apply): "dap_an" là các chữ cái đúng nối bằng dấu phẩy (VD: "A,B,C"). Với câu Self assessment hỏi các bước/phần hữu ích, chọn đầy đủ các ý hợp lý.
-3. Câu (ĐIỀN VĂN BẢN TỰ LUẬN): "dap_an" là bài làm hoàn chỉnh đáp ứng ĐẦY ĐỦ TẤT CẢ các ý/số liệu đề bài yêu cầu (ví dụ nếu đề yêu cầu viết lại câu + giải thích 2-3 câu thì phải viết đủ cả câu viết lại lẫn đoạn giải thích 2-3 câu, phân tách đoạn bằng "\\n\\n"). Viết đúng ngôn ngữ của câu hỏi (tiếng Anh nếu câu hỏi tiếng Anh), KHÔNG thêm lời dẫn thừa.
-4. CHỈ trả về JSON Array thuần túy:
-[{"cau":1,"dap_an":"A,B"},{"cau":2,"dap_an":"Nội dung văn bản"}]
+3. Câu (ĐIỀN CÂU TRẢ LỜI NGẮN / VĂN BẢN) hoặc (ĐIỀN VĂN BẢN TỰ LUẬN): "dap_an" là bài làm hoàn chỉnh đáp ứng ĐẦY ĐỦ TẤT CẢ các ý/số liệu đề bài yêu cầu (phân tách đoạn bằng "\\n\\n"). Viết đúng ngôn ngữ của câu hỏi (tiếng Anh nếu câu hỏi tiếng Anh), KHÔNG thêm lời dẫn thừa.
+4. Câu (ĐIỀN TRUY VẤN SQL / ĐOẠN CODE TRỰC TIẾP): "dap_an" CHỈ chứa câu lệnh SQL / đoạn code thuần túy cần điền (KHÔNG bọc trong \`\`\`sql hay markdown, KHÔNG giải thích thừa).
+5. CHỈ trả về JSON Array thuần túy:
+[{"cau":1,"dap_an":"D"},{"cau":2,"dap_an":"Nội dung văn bản hoặc SQL"}]
 
 ĐỀ BÀI:
 ${compiledPromptText}`;
@@ -630,9 +965,21 @@ ${compiledPromptText}`;
           highlightBox.style.borderRadius = "6px";
         }
       } else if (targetQ.type === "TEXTAREA") {
-        fillTextInput(targetQ.textareaElem, String(resItem.dap_an));
+        fillTextInput(
+          targetQ.textareaElem,
+          stripMarkdownCodeFence(String(resItem.dap_an)),
+        );
         targetQ.textareaElem.style.border = "2px solid #28a745";
         targetQ.textareaElem.style.backgroundColor = "#f0fff4";
+      } else if (targetQ.type === "CODE_EDITOR") {
+        await fillCodeEditor(
+          targetQ.codeEditorElem,
+          stripMarkdownCodeFence(String(resItem.dap_an)),
+        );
+        if (targetQ.codeEditorElem?.style) {
+          targetQ.codeEditorElem.style.border = "2px solid #28a745";
+          targetQ.codeEditorElem.style.borderRadius = "6px";
+        }
       } else {
         applyBatchClick(targetQ, resItem.dap_an);
       }
@@ -641,8 +988,10 @@ ${compiledPromptText}`;
   }
 
   // Đợi Coursera tự động lưu bản nháp (saveDraft GraphQL) & cập nhật React validation trước khi bấm Gửi
-  const hasRichText = collectedQuestions.some((q) => q.type === "RICH_TEXT");
-  await new Promise((r) => setTimeout(r, hasRichText ? 650 : 200));
+  const hasAsyncEditor = collectedQuestions.some(
+    (q) => q.type === "RICH_TEXT" || q.type === "CODE_EDITOR",
+  );
+  await new Promise((r) => setTimeout(r, hasAsyncEditor ? 650 : 200));
 
   const submitStatus = await autoAgreeAndSubmit(1200);
   lastSubmittedUrl = window.location.href;
@@ -653,14 +1002,15 @@ ${compiledPromptText}`;
 
 function parseAiJsonAnswers(rawText) {
   const stripped = String(rawText || "")
-    .replace(/```json/gi, "")
-    .replace(/```/g, "")
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "")
     .trim();
 
   try {
     const direct = JSON.parse(stripped);
     if (Array.isArray(direct)) return direct;
-  } catch (_) {}
+  } catch (_) { }
 
   const startIdx = stripped.indexOf("[");
   const endIdx = stripped.lastIndexOf("]");
@@ -669,7 +1019,7 @@ function parseAiJsonAnswers(rawText) {
     try {
       const extracted = JSON.parse(candidate);
       if (Array.isArray(extracted)) return extracted;
-    } catch (_) {}
+    } catch (_) { }
   }
 
   throw new Error("AI trả về định dạng không phải JSON hợp lệ.");
@@ -723,7 +1073,24 @@ function toggleChoiceOption(opt, shouldBeChecked) {
         input.click();
       }
 
-      // 2. Nếu giao diện bọc sự kiện trên thẻ <label> bên ngoài khiến input.checked chưa đổi -> click vào container/label!
+      // 2. Nếu giao diện bọc sự kiện trên thẻ <label> bên ngoài khiến input.checked chưa đổi -> ưu tiên click <label> trước khi click container!
+      if (Boolean(input.checked) !== shouldBeChecked) {
+        const directLabel =
+          input.closest?.("label") ||
+          (input.id && typeof CSS !== "undefined" && CSS.escape
+            ? document.querySelector(`label[for="${CSS.escape(input.id)}"]`)
+            : null) ||
+          container?.querySelector?.("label");
+
+        if (
+          directLabel &&
+          directLabel !== input &&
+          typeof directLabel.click === "function"
+        ) {
+          directLabel.click();
+        }
+      }
+
       if (
         Boolean(input.checked) !== shouldBeChecked &&
         container &&
@@ -966,7 +1333,7 @@ async function fillRichTextEditor(editorElem, rawText) {
       }
       selection.removeAllRanges();
       selection.addRange(range);
-    } catch (_) {}
+    } catch (_) { }
   }
 
   ownerDoc.dispatchEvent?.(new Event("selectionchange"));
@@ -987,7 +1354,7 @@ async function fillRichTextEditor(editorElem, rawText) {
       if (typeof editorElem.focus === "function") editorElem.focus();
       ownerDoc.execCommand?.("insertText", false, text);
       await new Promise((r) => setTimeout(r, 60));
-    } catch (_) {}
+    } catch (_) { }
   }
 
   // 4. Dự phòng Paste text/plain thuần túy
@@ -1010,7 +1377,7 @@ async function fillRichTextEditor(editorElem, rawText) {
         editorElem.dispatchEvent(pasteEvent);
         await new Promise((r) => setTimeout(r, 60));
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   editorElem.dispatchEvent?.(
@@ -1024,6 +1391,56 @@ async function fillRichTextEditor(editorElem, rawText) {
   editorElem.dispatchEvent?.(new Event("change", { bubbles: true }));
   await new Promise((r) => setTimeout(r, 40));
   editorElem.dispatchEvent?.(new Event("blur", { bubbles: true }));
+}
+
+function stripMarkdownCodeFence(rawText) {
+  const s = String(rawText || "").trim();
+  const fencedMatch = s.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n?```$/);
+  if (fencedMatch) {
+    return fencedMatch[1].trim();
+  }
+  return s.replace(/^```[a-zA-Z0-9_-]*\s*/i, "").replace(/\s*```$/, "").trim();
+}
+
+/**
+ * Điền truy vấn SQL / mã nguồn trực tiếp vào các khung Code Editor cho phép nhập (Monaco, CodeMirror 5/6, Ace)
+ */
+async function fillCodeEditor(codeEditorElem, rawCode) {
+  const codeText = stripMarkdownCodeFence(rawCode);
+  if (!codeEditorElem || !codeText) return;
+
+  if (typeof codeEditorElem.scrollIntoView === "function") {
+    codeEditorElem.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  if (
+    typeof codeEditorElem.setAttribute === "function" &&
+    chrome?.runtime?.sendMessage
+  ) {
+    const markerId = `ce_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    codeEditorElem.setAttribute("data-coursera-code-id", markerId);
+    try {
+      const mainRes = await chrome.runtime.sendMessage({
+        action: "FILL_CODE_EDITOR_MAIN_WORLD",
+        markerId,
+        text: codeText,
+      });
+      codeEditorElem.removeAttribute?.("data-coursera-code-id");
+      if (mainRes?.ok) {
+        return;
+      }
+    } catch (_) {
+      codeEditorElem.removeAttribute?.("data-coursera-code-id");
+    }
+  }
+
+  const innerInput =
+    codeEditorElem.querySelector?.(
+      "textarea.inputarea, textarea.ace_text-input, textarea",
+    ) || null;
+  if (innerInput && !innerInput.readOnly) {
+    fillTextInput(innerInput, codeText);
+  }
 }
 
 function waitForElement(selectors, timeout = 6000) {
