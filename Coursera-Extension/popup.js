@@ -309,15 +309,40 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     setStatus("🚀 Đang quét câu hỏi & gửi AI giải bài...", "loading");
 
-    chrome.tabs.sendMessage(tab.id, { action: "FORCE_SOLVE" }, (res) => {
+    const handleSolveResponse = (res) => {
+      const msg = res?.status || "✅ Hoàn tất!";
+      setStatus(msg, msg.startsWith("✅") ? "success" : "error");
+    };
+
+    chrome.tabs.sendMessage(tab.id, { action: "FORCE_SOLVE" }, async (res) => {
       if (chrome.runtime.lastError) {
-        setStatus(
-          "❌ Hãy F5 (tải lại) trang Coursera rồi bấm lại!",
-          "error",
-        );
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            files: ["content.js"],
+          });
+          chrome.tabs.sendMessage(
+            tab.id,
+            { action: "FORCE_SOLVE" },
+            (retryRes) => {
+              if (chrome.runtime.lastError) {
+                setStatus(
+                  "❌ Hãy F5 (tải lại) trang Coursera rồi bấm lại!",
+                  "error",
+                );
+              } else {
+                handleSolveResponse(retryRes);
+              }
+            },
+          );
+        } catch (_) {
+          setStatus(
+            "❌ Hãy F5 (tải lại) trang Coursera rồi bấm lại!",
+            "error",
+          );
+        }
       } else {
-        const msg = res?.status || "✅ Hoàn tất!";
-        setStatus(msg, msg.startsWith("✅") ? "success" : "error");
+        handleSolveResponse(res);
       }
     });
   });
@@ -344,20 +369,45 @@ document.addEventListener("DOMContentLoaded", async () => {
     chrome.tabs.sendMessage(
       tab.id,
       { action: "SCAN_AND_OPEN_MODULE_ASSIGNMENTS" },
-      (res) => {
-        if (chrome.runtime.lastError) {
-          setStatus(
-            "❌ Hãy F5 (tải lại) trang Coursera rồi bấm lại!",
-            "error",
-          );
-        } else {
-          const msg = res?.status || "✅ Đã tìm thấy!";
+      async (res) => {
+        const updateBatchMsg = (r) => {
+          const msg = r?.status || "✅ Đã tìm thấy!";
           setStatus(
             msg,
             msg.startsWith("🚀") || msg.startsWith("🎉") || msg.startsWith("✅")
               ? "success"
               : "neutral",
           );
+        };
+
+        if (chrome.runtime.lastError) {
+          try {
+            await chrome.scripting.executeScript({
+              target: { tabId: tab.id },
+              files: ["content.js"],
+            });
+            chrome.tabs.sendMessage(
+              tab.id,
+              { action: "SCAN_AND_OPEN_MODULE_ASSIGNMENTS" },
+              (retryRes) => {
+                if (chrome.runtime.lastError) {
+                  setStatus(
+                    "❌ Hãy F5 (tải lại) trang Coursera rồi bấm lại!",
+                    "error",
+                  );
+                } else {
+                  updateBatchMsg(retryRes);
+                }
+              },
+            );
+          } catch (_) {
+            setStatus(
+              "❌ Hãy F5 (tải lại) trang Coursera rồi bấm lại!",
+              "error",
+            );
+          }
+        } else {
+          updateBatchMsg(res);
         }
       },
     );

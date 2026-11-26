@@ -1,5 +1,5 @@
 // Bộ chọn bao phủ TOÀN BỘ các dạng câu hỏi trên cả giao diện Coursera cũ (.rc-*) lẫn giao diện CDS mới (bao gồm cả Self-Assessment / Reflect Checkbox & Radio)
-const ALL_QUESTION_BLOCKS_SELECTOR = [
+var ALL_QUESTION_BLOCKS_SELECTOR = [
   '[data-testid^="part-Submission_"]',
   '[data-testid*="MultipleChoice"]',
   '[data-testid*="Checkbox"]',
@@ -13,39 +13,53 @@ const ALL_QUESTION_BLOCKS_SELECTOR = [
   ".rc-FormPartsQuestion",
 ].join(", ");
 
-const CODE_BLOCK_SELECTOR =
-  ".CodeMirror, .cm-editor, .monaco-editor, .ace_editor, .rc-CodeBlock";
+var CODE_BLOCK_SELECTOR = [
+  ".CodeMirror",
+  ".cm-editor",
+  ".monaco-editor",
+  ".ace_editor",
+  ".rc-CodeBlock",
+  '[class*="CodeBlock"]',
+  '[class*="codeBlock"]',
+  '[class*="code-block"]',
+  '[data-testid*="code-block"]',
+  '[data-testid*="CodeBlock"]',
+].join(", ");
 
 // Khóa đồng bộ chống xung đột (ngăn Auto-Runner và nút Giải Bài bấm tay chạy đè lên nhau gây nộp trùng 2 lần!)
-let activeSolvePromise = null;
-let autoRunCancelled = false;
-let lastSubmittedUrl = "";
+var activeSolvePromise = globalThis.activeSolvePromise || null;
+var autoRunCancelled = Boolean(globalThis.autoRunCancelled);
+var lastSubmittedUrl = globalThis.lastSubmittedUrl || "";
 
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  (async () => {
-    try {
-      if (request.action === "FORCE_SOLVE") {
-        autoRunCancelled = true; // Hủy lịch chờ Auto-Runner nếu người dùng chủ động bấm Giải bài
-        const resText = await runCourseraBatchSolveExclusive();
-        sendResponse({ status: resText });
-        return;
+if (!globalThis.__courseraGhostFlashListenerRegistered) {
+  globalThis.__courseraGhostFlashListenerRegistered = true;
+
+  chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    (async () => {
+      try {
+        if (request.action === "FORCE_SOLVE") {
+          autoRunCancelled = true; // Hủy lịch chờ Auto-Runner nếu người dùng chủ động bấm Giải bài
+          const resText = await runCourseraBatchSolveExclusive();
+          sendResponse({ status: resText });
+          return;
+        }
+
+        if (request.action === "SCAN_AND_OPEN_MODULE_ASSIGNMENTS") {
+          const msg = await scanAndOpenAllModuleChallenges();
+          sendResponse({ status: msg });
+          return;
+        }
+      } catch (err) {
+        const hasPrefix = /^(❌|🚫|⏳|🌐)/.test(err.message || "");
+        sendResponse({
+          status: hasPrefix ? err.message : `❌ Lỗi: ${err.message}`,
+        });
       }
+    })();
 
-      if (request.action === "SCAN_AND_OPEN_MODULE_ASSIGNMENTS") {
-        const msg = await scanAndOpenAllModuleChallenges();
-        sendResponse({ status: msg });
-        return;
-      }
-    } catch (err) {
-      const hasPrefix = /^(❌|🚫|⏳|🌐)/.test(err.message || "");
-      sendResponse({
-        status: hasPrefix ? err.message : `❌ Lỗi: ${err.message}`,
-      });
-    }
-  })();
-
-  return true;
-});
+    return true;
+  });
+}
 
 function runCourseraBatchSolveExclusive() {
   if (activeSolvePromise) {
@@ -185,6 +199,17 @@ function normalizeCodeLineText(str) {
 function extractSingleCodeWidgetText(widget) {
   if (!widget || typeof widget.querySelectorAll !== "function") return "";
 
+  const directStamped = widget.getAttribute?.("data-coursera-code-text");
+  if (directStamped && directStamped.trim()) {
+    return directStamped.trim();
+  }
+
+  const childStamped = widget.querySelector?.("[data-coursera-code-text]");
+  if (childStamped) {
+    const val = childStamped.getAttribute("data-coursera-code-text");
+    if (val && val.trim()) return val.trim();
+  }
+
   const monacoLines = Array.from(widget.querySelectorAll(".view-line"));
   if (monacoLines.length > 0) {
     const sorted = monacoLines.toSorted(
@@ -245,8 +270,23 @@ function extractCleanTextWithCode(rootNode, preserveCodeLineBreaks = true) {
   if (!rootNode) return "";
 
   const hasCodeStructure =
+    Boolean(rootNode.hasAttribute?.("data-coursera-code-text")) ||
+    Boolean(rootNode.querySelector?.("[data-coursera-code-text]")) ||
     Boolean(rootNode.matches?.(`${CODE_BLOCK_SELECTOR}, pre, code`)) ||
     Boolean(rootNode.querySelector?.(`${CODE_BLOCK_SELECTOR}, pre, code`));
+
+  const tryReadSameOriginIframes = (node) => {
+    if (typeof node?.querySelectorAll !== "function") return "";
+    const frames = Array.from(node.querySelectorAll("iframe"));
+    const chunks = [];
+    for (const frame of frames) {
+      try {
+        const txt = frame?.contentDocument?.body?.innerText || "";
+        if (txt.trim()) chunks.push(txt.trim());
+      } catch (_) {}
+    }
+    return chunks.join("\n").trim();
+  };
 
   if (!hasCodeStructure) {
     const plain = String(rootNode.innerText ?? rootNode.textContent ?? "")
@@ -254,22 +294,25 @@ function extractCleanTextWithCode(rootNode, preserveCodeLineBreaks = true) {
       .replace(/\u00A0/g, " ");
     let cleaned = preserveCodeLineBreaks
       ? plain
-        .split(/\r?\n/)
-        .map((l) => l.replace(/\s+/g, " ").trim())
-        .filter(Boolean)
-        .join("\n")
+          .split(/\r?\n/)
+          .map((l) => l.replace(/\s+/g, " ").trim())
+          .filter(Boolean)
+          .join("\n")
       : plain.replace(/\s+/g, " ").trim();
 
-    if (!cleaned && typeof rootNode.querySelector === "function") {
-      const iframe = rootNode.querySelector("iframe");
-      try {
-        const iframeText = iframe?.contentDocument?.body?.innerText || "";
-        if (iframeText.trim()) {
-          cleaned = iframeText.replace(/\s+/g, " ").trim();
-        }
-      } catch (_) { }
+    if (!cleaned) {
+      cleaned = tryReadSameOriginIframes(rootNode);
     }
     return cleaned;
+  }
+
+  if (rootNode.hasAttribute?.("data-coursera-code-text")) {
+    const direct = rootNode.getAttribute("data-coursera-code-text") || "";
+    if (direct.trim()) {
+      return preserveCodeLineBreaks
+        ? direct.trim()
+        : direct.replace(/\s+/g, " ").trim();
+    }
   }
 
   if (typeof rootNode.cloneNode !== "function") {
@@ -279,7 +322,7 @@ function extractCleanTextWithCode(rootNode, preserveCodeLineBreaks = true) {
   const clone = rootNode.cloneNode(true);
   const rawWidgets = Array.from(
     clone.querySelectorAll?.(
-      ".monaco-editor, .CodeMirror, .cm-editor, .ace_editor",
+      "[data-coursera-code-text], .monaco-editor, .CodeMirror, .cm-editor, .ace_editor",
     ) || [],
   );
   const topWidgets = rawWidgets.filter(
@@ -311,7 +354,10 @@ function extractCleanTextWithCode(rootNode, preserveCodeLineBreaks = true) {
       return idx > 0 && idx < arr.length - 1 && arr[idx - 1].trim().length > 0;
     });
 
-  const joined = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  let joined = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (!joined) {
+    joined = tryReadSameOriginIframes(rootNode);
+  }
   return preserveCodeLineBreaks ? joined : joined.replace(/\s+/g, " ").trim();
 }
 
@@ -345,10 +391,19 @@ function findStandardTextInput(block) {
     }
     if (
       inp.closest?.(
-        `${CODE_BLOCK_SELECTOR}, [data-testid="cml-viewer"], .rc-Option, [role="radio"], [role="checkbox"], [role="radiogroup"]`,
+        `${CODE_BLOCK_SELECTOR}, [data-coursera-code-ro="1"], [data-testid="cml-viewer"], .rc-Option, [role="radio"], [role="checkbox"], [role="radiogroup"]`,
       )
     ) {
       continue;
+    }
+    if (typeof inp.getBoundingClientRect === "function") {
+      const rect = inp.getBoundingClientRect();
+      if (
+        (rect.width > 0 || rect.height > 0) &&
+        (rect.width <= 6 || rect.height <= 6)
+      ) {
+        continue;
+      }
     }
     return inp;
   }
@@ -373,6 +428,12 @@ function findEditableCodeEditor(block) {
   );
 
   for (const ed of topEditors) {
+    if (
+      ed.getAttribute?.("data-coursera-code-ro") === "1" ||
+      ed.closest?.('[data-coursera-code-ro="1"]')
+    ) {
+      continue;
+    }
     if (
       ed.closest?.(
         '[data-testid="cml-viewer"], .rc-Option, label, [role="radio"], [role="checkbox"], [role="radiogroup"]',
@@ -494,34 +555,35 @@ function findRichTextEditor(block) {
  * Tìm thẻ bao trọn 1 phương án lựa chọn (bao gồm cả trường hợp nút Radio nằm bên trái
  * còn khung Code SQL / Monaco / CodeMirror nằm ở cột anh em bên phải ngoài thẻ <label>!)
  */
-function resolveOptionContainer(input, allInputs, block) {
+function resolveOptionContainer(inputOrOpt, allItems, block) {
   let best =
-    (typeof input.closest === "function" &&
-      (input.closest(".rc-Option") || input.closest("label"))) ||
-    input.parentElement ||
-    input;
+    (typeof inputOrOpt.closest === "function" &&
+      (inputOrOpt.closest(".rc-Option") || inputOrOpt.closest("label"))) ||
+    inputOrOpt.parentElement ||
+    inputOrOpt;
 
-  let curr = input.parentElement;
+  let curr = inputOrOpt.parentElement;
   while (curr && curr !== block && (!block.contains || block.contains(curr))) {
-    const containedInputs = allInputs.filter(
+    const containedCount = allItems.filter(
       (other) => curr === other || curr.contains?.(other),
     ).length;
-    if (containedInputs > 1) break;
+    if (containedCount > 1) break;
 
     const role = (curr.getAttribute?.("role") || "").toLowerCase();
     const tag = (curr.tagName || "").toUpperCase();
-    if (role === "radiogroup" || role === "group" || tag === "FIELDSET") {
+    if (role === "radiogroup") {
       break;
     }
 
-    const hasMainPrompt =
-      curr.querySelector?.('[id*="prompt-"], [data-testid*="prompt"], legend') !==
-      null;
-    if (hasMainPrompt) break;
-
-    // Với câu chỉ có duy nhất 1 checkbox (Self-Assessment), dừng lại ngay khi khung hiện tại đã có đủ nội dung chữ
-    if (allInputs.length === 1 && extractCleanTextWithCode(best, false).length > 0) {
-      break;
+    // Chỉ áp dụng giới hạn sớm khi toàn bộ câu hỏi chỉ có đúng 1 checkbox duy nhất (Self-Assessment)
+    if (allItems.length === 1) {
+      if (role === "group" || tag === "FIELDSET") break;
+      const hasMainPrompt =
+        curr.querySelector?.(
+          '[id*="prompt-"], [data-testid*="prompt"], legend',
+        ) !== null;
+      if (hasMainPrompt) break;
+      if (extractCleanTextWithCode(best, false).length > 0) break;
     }
 
     best = curr;
@@ -533,7 +595,7 @@ function resolveOptionContainer(input, allInputs, block) {
 
 /**
  * Trích xuất danh sách phương án lựa chọn (hỗ trợ CẢ giao diện cũ .rc-Option, giao diện Coursera CDS mới,
- * LẪN các phương án chứa khối lệnh SQL / Code Editor Monaco / CodeMirror / Ace!)
+ * custom ARIA [role="radio"], LẪN các phương án chứa khối lệnh SQL / Code Editor Monaco / CodeMirror / Ace!)
  */
 function extractChoiceOptions(block) {
   const letters = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
@@ -553,12 +615,14 @@ function extractChoiceOptions(block) {
       const container = resolveOptionContainer(input, rawInputs, block);
 
       const hasCodeBlockInContainer = Boolean(
-        container.querySelector?.(`${CODE_BLOCK_SELECTOR}, pre`),
+        container.querySelector?.(
+          `${CODE_BLOCK_SELECTOR}, [data-coursera-code-text], pre, code`,
+        ),
       );
       const textElem = !hasCodeBlockInContainer
         ? container.querySelector?.('[data-testid="cml-viewer"]') ||
-        container.querySelector?.(".cds-checkboxAndRadio-labelText") ||
-        container.querySelector?.('[class*="labelText"]')
+          container.querySelector?.(".cds-checkboxAndRadio-labelText") ||
+          container.querySelector?.('[class*="labelText"]')
         : null;
 
       let text = textElem
@@ -569,6 +633,10 @@ function extractChoiceOptions(block) {
         text =
           extractCleanTextWithCode(container, true) ||
           String(input.getAttribute("aria-label") || "").trim();
+      }
+
+      if (!text && rawInputs.length >= 2) {
+        text = `Phương án ${letters[idx] || idx + 1}`;
       }
 
       if (text) {
@@ -587,32 +655,54 @@ function extractChoiceOptions(block) {
   }
 
   // Ưu tiên 2: Hỗ trợ các phần tử .rc-Option hoặc custom ARIA [role="radio" / "checkbox"] không dùng thẻ <input>
-  const fallbackContainers = Array.from(
+  const rawFallback = Array.from(
     block.querySelectorAll('.rc-Option, [role="radio"], [role="checkbox"]'),
-  ).filter((opt) => !opt.closest?.('[role="toolbar"]'));
+  ).filter((opt) => {
+    if (opt.closest?.('[role="toolbar"]')) return false;
+    const idAndName = `${opt.id || ""} ${opt.getAttribute?.("aria-label") || ""}`;
+    return !/agreement|honor/i.test(idAndName);
+  });
 
-  fallbackContainers.forEach((opt, idx) => {
-    const input = opt.querySelector?.(
+  // Khử lồng nhau nếu .rc-Option bao ngoài [role="radio"]
+  const fallbackItems = rawFallback.filter(
+    (node) =>
+      !rawFallback.some((other) => other !== node && other.contains?.(node)),
+  );
+
+  fallbackItems.forEach((opt, idx) => {
+    const container = resolveOptionContainer(opt, fallbackItems, block);
+    const input = container.querySelector?.(
       'input[type="radio"], input[type="checkbox"]',
     );
     const hasCodeBlock = Boolean(
-      opt.querySelector?.(`${CODE_BLOCK_SELECTOR}, pre`),
+      container.querySelector?.(
+        `${CODE_BLOCK_SELECTOR}, [data-coursera-code-text], pre, code`,
+      ),
     );
     const textElem = !hasCodeBlock
-      ? opt.querySelector?.('[data-testid="cml-viewer"]') ||
-      opt.querySelector?.(".cds-checkboxAndRadio-labelText")
+      ? container.querySelector?.('[data-testid="cml-viewer"]') ||
+        container.querySelector?.(".cds-checkboxAndRadio-labelText")
       : null;
 
-    const text =
+    let text =
       (textElem ? extractCleanTextWithCode(textElem, true) : "") ||
-      extractCleanTextWithCode(opt, true);
+      extractCleanTextWithCode(container, true) ||
+      String(opt.getAttribute?.("aria-label") || "").trim();
+
+    if (!text && fallbackItems.length >= 2) {
+      text = `Phương án ${letters[idx] || idx + 1}`;
+    }
 
     if (text) {
       optionsData.push({
         letter: letters[idx] || `${idx + 1}`,
         input: input || null,
+        roleElem: opt.matches?.('[role="radio"], [role="checkbox"]')
+          ? opt
+          : container.querySelector?.('[role="radio"], [role="checkbox"]') ||
+            null,
         text,
-        container: opt,
+        container,
       });
     }
   });
@@ -771,34 +861,69 @@ async function handleAssignmentAutoRun(options = {}) {
   return null;
 }
 
-window.addEventListener("load", () => {
-  // Tự động thoát khỏi màn hình lỗi "/attempt" ("Rất tiếc! Có gì đó không ổn.") về trang tổng quan bài tập an toàn (tối đa 1 lần mỗi bài)
-  if (/\/assignment-submission\/.+\/attempt\b/.test(window.location.pathname)) {
-    setTimeout(() => {
-      const bodyText = document.body?.innerText || "";
-      const isErrorBoundary =
-        bodyText.includes("Rất tiếc! Có gì đó không ổn") ||
-        bodyText.includes("Oops! Something went wrong");
-      if (isErrorBoundary) {
-        const baseAssignUrl = window.location.href.replace(
-          /\/attempt([/?#].*)?$/,
-          "",
-        );
-        const recoveryKey = `coursera_recovered_${baseAssignUrl}`;
-        if (
-          typeof sessionStorage !== "undefined" &&
-          !sessionStorage.getItem(recoveryKey)
-        ) {
-          sessionStorage.setItem(recoveryKey, "1");
-          window.location.replace(baseAssignUrl);
-          return;
+if (!globalThis.__courseraGhostFlashLoadHooked) {
+  globalThis.__courseraGhostFlashLoadHooked = true;
+  window.addEventListener("load", () => {
+    // Tự động thoát khỏi màn hình lỗi "/attempt" ("Rất tiếc! Có gì đó không ổn.") về trang tổng quan bài tập an toàn (tối đa 1 lần mỗi bài)
+    if (/\/assignment-submission\/.+\/attempt\b/.test(window.location.pathname)) {
+      setTimeout(() => {
+        const bodyText = document.body?.innerText || "";
+        const isErrorBoundary =
+          bodyText.includes("Rất tiếc! Có gì đó không ổn") ||
+          bodyText.includes("Oops! Something went wrong");
+        if (isErrorBoundary) {
+          const baseAssignUrl = window.location.href.replace(
+            /\/attempt([/?#].*)?$/,
+            "",
+          );
+          const recoveryKey = `coursera_recovered_${baseAssignUrl}`;
+          if (
+            typeof sessionStorage !== "undefined" &&
+            !sessionStorage.getItem(recoveryKey)
+          ) {
+            sessionStorage.setItem(recoveryKey, "1");
+            window.location.replace(baseAssignUrl);
+            return;
+          }
         }
-      }
-    }, 1200);
+      }, 1200);
+    }
+
+    handleAssignmentAutoRun().catch(() => {});
+  });
+}
+
+/**
+ * Kích hoạt lazy-rendered Code Blocks ở cuối trang (IntersectionObserver của Coursera)
+ * và trích xuất 100% mã nguồn SQL/Code gốc từ Monaco / CodeMirror / Ace / React Fiber trong MAIN World!
+ */
+async function hydrateLazyCodeBlocksAndExtractMainWorld(quizBlocks) {
+  let scrolledAny = false;
+  for (const block of quizBlocks) {
+    const mayHaveLazyCode =
+      block.querySelector?.(`${CODE_BLOCK_SELECTOR}, pre, code`) !== null ||
+      /sql|query|table|code|python|command|select/i.test(
+        block.innerText || block.textContent || "",
+      );
+    if (mayHaveLazyCode && typeof block.scrollIntoView === "function") {
+      block.scrollIntoView({ block: "center", behavior: "instant" });
+      scrolledAny = true;
+      await new Promise((r) => setTimeout(r, 45));
+    }
   }
 
-  handleAssignmentAutoRun().catch(() => { });
-});
+  if (scrolledAny) {
+    await new Promise((r) => setTimeout(r, 120));
+  }
+
+  if (chrome?.runtime?.sendMessage) {
+    try {
+      await chrome.runtime.sendMessage({
+        action: "EXTRACT_CODE_BLOCKS_MAIN_WORLD",
+      });
+    } catch (_) {}
+  }
+}
 
 async function runCourseraBatchSolve() {
   const storageData = await chrome.storage.local.get([
@@ -831,6 +956,8 @@ async function runCourseraBatchSolve() {
     return "❌ Không tìm thấy câu hỏi! (Hãy cuộn xuống bấm Bắt đầu / Start bài tập trước nếu có)";
   }
 
+  await hydrateLazyCodeBlocksAndExtractMainWorld(quizBlocks);
+
   const pageTitle = document.title || "";
   const collectedQuestions = [];
   let compiledPromptText = "";
@@ -842,14 +969,17 @@ async function runCourseraBatchSolve() {
     // ƯU TIÊN SỐ 1: Kiểm tra phương án trắc nghiệm (Radio / Checkbox) TRƯỚC TIÊN
     // để các câu hỏi SQL / Code có nhúng Monaco / CodeMirror bên trong đáp án A/B/C/D không bao giờ bị nhận nhầm thành ô tự luận!
     const optionsData = extractChoiceOptions(block);
-    const richEditor =
-      optionsData.length === 0 ? findRichTextEditor(block) : null;
+    const hasChoiceControlDom =
+      optionsData.length > 0 ||
+      block.querySelector(
+        'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]',
+      ) !== null;
+
+    const richEditor = !hasChoiceControlDom ? findRichTextEditor(block) : null;
     const textarea =
-      optionsData.length === 0 && !richEditor
-        ? findStandardTextInput(block)
-        : null;
+      !hasChoiceControlDom && !richEditor ? findStandardTextInput(block) : null;
     const codeEditor =
-      optionsData.length === 0 && !richEditor && !textarea
+      !hasChoiceControlDom && !richEditor && !textarea
         ? findEditableCodeEditor(block)
         : null;
 
@@ -863,14 +993,15 @@ async function runCourseraBatchSolve() {
     const isCheckboxQuestion =
       /Checkbox/i.test(testId) ||
       block.querySelector('input[type="checkbox"], [role="checkbox"]') !==
-      null ||
+        null ||
       /select all that apply|chọn tất cả/i.test(questionText);
 
     if (optionsData.length > 0) {
       const questionType = isCheckboxQuestion ? "CHECKBOX" : "RADIO";
+      const validLettersHint = optionsData.map((o) => o.letter).join("/");
       const typeHint = isCheckboxQuestion
-        ? "(CHỌN NHIỀU ĐÁP ÁN - Select all that apply)"
-        : "(CHỈ CHỌN 1 ĐÁP ÁN ĐÚNG)";
+        ? `(CHỌN NHIỀU ĐÁP ÁN - chỉ trả về chữ cái trong [${validLettersHint}], VD: "A,C")`
+        : `(CHỈ CHỌN 1 ĐÁP ÁN ĐÚNG - bắt buộc trả về DUY NHẤT 1 chữ cái trong [${validLettersHint}], tuyệt đối KHÔNG chép lại câu lệnh SQL/nội dung đáp án)`;
 
       const optionsTextBlock = optionsData
         .map((opt) => {
@@ -922,13 +1053,13 @@ async function runCourseraBatchSolve() {
 
   // Prompt chuẩn xác cho cả trắc nghiệm (kể cả trắc nghiệm SQL/Code), tự đánh giá, tự luận AI-Graded và ô nhập Code trực tiếp
   const finalPrompt = `Giải bài tập Coursera (Chủ đề trang: ${pageTitle}).
-QUY TẮC:
-1. Câu (CHỈ CHỌN 1 ĐÁP ÁN ĐÚNG): "dap_an" là 1 chữ cái in hoa (VD: "D").
-2. Câu (CHỌN NHIỀU ĐÁP ÁN - Select all that apply): "dap_an" là các chữ cái đúng nối bằng dấu phẩy (VD: "A,B,C"). Với câu Self assessment hỏi các bước/phần hữu ích, chọn đầy đủ các ý hợp lý.
-3. Câu (ĐIỀN CÂU TRẢ LỜI NGẮN / VĂN BẢN) hoặc (ĐIỀN VĂN BẢN TỰ LUẬN): "dap_an" là bài làm hoàn chỉnh đáp ứng ĐẦY ĐỦ TẤT CẢ các ý/số liệu đề bài yêu cầu (phân tách đoạn bằng "\\n\\n"). Viết đúng ngôn ngữ của câu hỏi (tiếng Anh nếu câu hỏi tiếng Anh), KHÔNG thêm lời dẫn thừa.
-4. Câu (ĐIỀN TRUY VẤN SQL / ĐOẠN CODE TRỰC TIẾP): "dap_an" CHỈ chứa câu lệnh SQL / đoạn code thuần túy cần điền (KHÔNG bọc trong \`\`\`sql hay markdown, KHÔNG giải thích thừa).
+QUY TẮC BẮT BUỘC:
+1. Câu (CHỈ CHỌN 1 ĐÁP ÁN ĐÚNG): "dap_an" CHỈ ĐƯỢC LÀ 1 CHỮ CÁI IN HOA duy nhất như "A", "B", "C", hoặc "D" (KỂ CẢ KHI ĐÁP ÁN LÀ CÂU LỆNH SQL/CODE, tuyệt đối KHÔNG viết câu lệnh SQL vào "dap_an" của câu trắc nghiệm!).
+2. Câu (CHỌN NHIỀU ĐÁP ÁN): "dap_an" chỉ gồm các chữ cái in hoa nối bằng dấu phẩy (VD: "A,B,C"). Với câu Self assessment hỏi các bước/phần hữu ích, chọn đầy đủ các ý hợp lý.
+3. Câu (ĐIỀN CÂU TRẢ LỜI NGẮN / VĂN BẢN) hoặc (ĐIỀN VĂN BẢN TỰ LUẬN): "dap_an" là bài làm hoàn chỉnh đáp ứng ĐẦY ĐỦ TẤT CẢ các ý đề bài yêu cầu (phân tách đoạn bằng "\\n\\n"). Viết đúng ngôn ngữ câu hỏi, KHÔNG thêm lời dẫn thừa.
+4. Câu (ĐIỀN TRUY VẤN SQL / ĐOẠN CODE TRỰC TIẾP): chỉ áp dụng cho câu KHÔNG có A/B/C/D; "dap_an" chứa câu lệnh SQL/code thuần túy (KHÔNG bọc markdown \`\`\`).
 5. CHỈ trả về JSON Array thuần túy:
-[{"cau":1,"dap_an":"D"},{"cau":2,"dap_an":"Nội dung văn bản hoặc SQL"}]
+[{"cau":1,"dap_an":"A"},{"cau":2,"dap_an":"A,C"}]
 
 ĐỀ BÀI:
 ${compiledPromptText}`;
@@ -964,6 +1095,7 @@ ${compiledPromptText}`;
           highlightBox.style.border = "2px solid #28a745";
           highlightBox.style.borderRadius = "6px";
         }
+        filledCount++;
       } else if (targetQ.type === "TEXTAREA") {
         fillTextInput(
           targetQ.textareaElem,
@@ -971,6 +1103,7 @@ ${compiledPromptText}`;
         );
         targetQ.textareaElem.style.border = "2px solid #28a745";
         targetQ.textareaElem.style.backgroundColor = "#f0fff4";
+        filledCount++;
       } else if (targetQ.type === "CODE_EDITOR") {
         await fillCodeEditor(
           targetQ.codeEditorElem,
@@ -980,10 +1113,13 @@ ${compiledPromptText}`;
           targetQ.codeEditorElem.style.border = "2px solid #28a745";
           targetQ.codeEditorElem.style.borderRadius = "6px";
         }
+        filledCount++;
       } else {
-        applyBatchClick(targetQ, resItem.dap_an);
+        const selectedOk = await applyBatchClick(targetQ, resItem.dap_an);
+        if (selectedOk) {
+          filledCount++;
+        }
       }
-      filledCount++;
     }
   }
 
@@ -1059,6 +1195,12 @@ async function fetchAI(prompt, apiKey, preferredModel = "auto") {
  */
 function toggleChoiceOption(opt, shouldBeChecked) {
   const input = opt.input;
+  const roleElem =
+    opt.roleElem ||
+    (opt.container?.matches?.('[role="radio"], [role="checkbox"]')
+      ? opt.container
+      : opt.container?.querySelector?.('[role="radio"], [role="checkbox"]')) ||
+    null;
   const container = opt.container;
 
   if (input) {
@@ -1068,12 +1210,12 @@ function toggleChoiceOption(opt, shouldBeChecked) {
         input.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
 
-      // 1. Gọi native .click() trên thẻ <input> để trình duyệt tự đảo .checked và kích hoạt React onChange thật!
+      // 1. Gọi native .click() trên thẻ <input>
       if (typeof input.click === "function") {
         input.click();
       }
 
-      // 2. Nếu giao diện bọc sự kiện trên thẻ <label> bên ngoài khiến input.checked chưa đổi -> ưu tiên click <label> trước khi click container!
+      // 2. Nếu chưa đổi -> ưu tiên click <label> hoặc vòng tròn roleElem trước khi chạm container!
       if (Boolean(input.checked) !== shouldBeChecked) {
         const directLabel =
           input.closest?.("label") ||
@@ -1093,6 +1235,14 @@ function toggleChoiceOption(opt, shouldBeChecked) {
 
       if (
         Boolean(input.checked) !== shouldBeChecked &&
+        roleElem &&
+        typeof roleElem.click === "function"
+      ) {
+        roleElem.click();
+      }
+
+      if (
+        Boolean(input.checked) !== shouldBeChecked &&
         container &&
         container !== input &&
         typeof container.click === "function"
@@ -1103,6 +1253,14 @@ function toggleChoiceOption(opt, shouldBeChecked) {
       // 3. Fallback cuối cho môi trường giả lập không tự đảo .checked khi gọi .click()
       if (Boolean(input.checked) !== shouldBeChecked) {
         forceMouseClick(input, shouldBeChecked);
+      }
+    }
+  } else if (roleElem) {
+    const ariaChecked = roleElem.getAttribute?.("aria-checked") === "true";
+    if (ariaChecked !== shouldBeChecked && typeof roleElem.click === "function") {
+      roleElem.click();
+      if ((roleElem.getAttribute?.("aria-checked") === "true") !== shouldBeChecked) {
+        forceMouseClick(roleElem, shouldBeChecked);
       }
     }
   } else if (container && shouldBeChecked) {
@@ -1124,23 +1282,163 @@ function toggleChoiceOption(opt, shouldBeChecked) {
   }
 }
 
-function applyBatchClick(questionObj, aiAns) {
-  const optionsList = questionObj.options;
+function normalizeComparableSqlOrText(str) {
+  return stripMarkdownCodeFence(String(str || ""))
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\u00A0/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/\s*([,;()])\s*/g, "$1")
+    .replace(/;+$/, "")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Phân giải chính xác chữ cái phương án (A/B/C/D...) từ câu trả lời của AI:
+ * Tránh tuyệt đối lỗi bắt nhầm chữ "E" trong "SELECT ...", chữ "A" trong "Answer: D", hay chữ "C" trong "Choice D"!
+ * Đồng thời tự động đối khớp sang phương án đúng nếu AI lỡ trả về nguyên câu lệnh SQL thay vì chữ cái!
+ */
+function resolveSelectedLettersFromAiAnswer(questionObj, aiAns) {
+  const optionsList = Array.isArray(questionObj.options)
+    ? questionObj.options
+    : [];
+  const validLetters = optionsList.map((o) => o.letter.toUpperCase());
   const isMultiple = questionObj.type === "CHECKBOX";
 
-  const rawStr = String(aiAns).toUpperCase();
-  const matchedLetters = rawStr.match(/[A-J]/g) || [];
+  const raw = Array.isArray(aiAns)
+    ? aiAns.join(",")
+    : stripMarkdownCodeFence(String(aiAns ?? "")).trim();
+  if (!raw || validLetters.length === 0) return [];
 
-  let finalSelectedLetters = Array.from(new Set(matchedLetters));
-
-  if (!isMultiple && finalSelectedLetters.length > 1) {
-    finalSelectedLetters = [finalSelectedLetters[0]];
+  // 1. Trường hợp chuẩn: chuỗi chỉ chứa chữ cái đáp án (VD: "A", "D.", "(B)", "A, C", "A & B")
+  if (/^[(\[\s]*[A-J](?:\s*(?:,|;|\/|&|\band\b|\bvà\b|\s)\s*[A-J])*[)\]\s.]*$/i.test(raw)) {
+    const tokens = (raw.toUpperCase().match(/\b[A-J]\b/g) || []).filter((l) =>
+      validLetters.includes(l),
+    );
+    const unique = Array.from(new Set(tokens));
+    if (unique.length > 0) {
+      return isMultiple ? unique : [unique[0]];
+    }
   }
 
+  // 2. Trường hợp có tiền tố rõ ràng: "Answer: D", "Option B", "Choice C", "Đáp án: A", hoặc "A. SELECT ..."
+  const explicitPrefixMatch = raw.match(
+    /^(?:(?:option|answer|choice|đáp\s*án|câu\s*trả\s*lời)\s*[:=\-]?\s*[(\[]?\s*([A-J])(?=[)\].:\s,]|$)|[(\[]?([A-J])[)\].:]\s+)/i,
+  );
+  if (explicitPrefixMatch) {
+    const letter = (
+      explicitPrefixMatch[1] ||
+      explicitPrefixMatch[2] ||
+      ""
+    ).toUpperCase();
+    if (validLetters.includes(letter)) {
+      if (!isMultiple) return [letter];
+    }
+  }
+
+  // 3. Trường hợp AI trả về trực tiếp nội dung câu lệnh SQL / văn bản của phương án thay vì chữ cái A/B/C/D!
+  const normAns = normalizeComparableSqlOrText(raw);
+  if (normAns.length >= 2) {
+    const exactMatches = optionsList
+      .filter((opt) => normalizeComparableSqlOrText(opt.text) === normAns)
+      .map((opt) => opt.letter);
+    if (exactMatches.length > 0) {
+      return isMultiple ? exactMatches : [exactMatches[0]];
+    }
+
+    // Khớp bao hàm theo độ dài lớn nhất (VD AI trả về thêm dấu ; hoặc lời giải thích ngắn kèm câu SQL)
+    const containmentCandidates = optionsList
+      .map((opt) => ({
+        letter: opt.letter,
+        normOpt: normalizeComparableSqlOrText(opt.text),
+      }))
+      .filter(
+        ({ normOpt }) =>
+          normOpt.length >= 6 &&
+          (normAns.includes(normOpt) || normOpt.includes(normAns)),
+      )
+      .toSorted((a, b) => b.normOpt.length - a.normOpt.length);
+
+    if (containmentCandidates.length > 0) {
+      return isMultiple
+        ? containmentCandidates.map((c) => c.letter)
+        : [containmentCandidates[0].letter];
+    }
+  }
+
+  // 4. Dự phòng: tìm các chữ cái IN HOA đứng độc lập theo ranh giới từ (\b[A-J]\b) nằm trong tập validLetters
+  const standaloneUpper = (raw.match(/\b[A-J]\b/g) || []).filter((l) =>
+    validLetters.includes(l),
+  );
+  if (standaloneUpper.length > 0) {
+    const uniqueUpper = Array.from(new Set(standaloneUpper));
+    return isMultiple ? uniqueUpper : [uniqueUpper[0]];
+  }
+
+  const standaloneAnyCase = (raw.toUpperCase().match(/\b[A-J]\b/g) || []).filter(
+    (l) => validLetters.includes(l),
+  );
+  if (standaloneAnyCase.length > 0) {
+    const uniqueAny = Array.from(new Set(standaloneAnyCase));
+    return isMultiple ? uniqueAny : [uniqueAny[0]];
+  }
+
+  return [];
+}
+
+async function applyBatchClick(questionObj, aiAns) {
+  const optionsList = questionObj.options || [];
+  const finalSelectedLetters = resolveSelectedLettersFromAiAnswer(
+    questionObj,
+    aiAns,
+  );
+
+  if (finalSelectedLetters.length === 0) {
+    console.warn(
+      `[Coursera Solver] Không khớp được chữ cái đáp án cho câu ${questionObj.qNumber}:`,
+      aiAns,
+    );
+    return false;
+  }
+
+  // Ưu tiên 1: Thực thi click & đồng bộ React 18 _valueTracker trực tiếp trong MAIN World!
+  const markersToCleanup = [];
+  if (chrome?.runtime?.sendMessage) {
+    const operations = [];
+    optionsList.forEach((opt, idx) => {
+      const shouldBeChecked = finalSelectedLetters.includes(opt.letter);
+      const markerId = `ch_${Date.now()}_${questionObj.qNumber}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      if (typeof opt.input?.setAttribute === "function") {
+        opt.input.setAttribute("data-coursera-choice-inp", markerId);
+        markersToCleanup.push([opt.input, "data-coursera-choice-inp"]);
+      }
+      if (typeof opt.container?.setAttribute === "function") {
+        opt.container.setAttribute("data-coursera-choice-box", markerId);
+        markersToCleanup.push([opt.container, "data-coursera-choice-box"]);
+      }
+      operations.push({ markerId, shouldBeChecked });
+    });
+
+    try {
+      await chrome.runtime.sendMessage({
+        action: "SELECT_CHOICE_OPTIONS_MAIN_WORLD",
+        operations,
+      });
+    } catch (_) {
+    } finally {
+      for (const [node, attr] of markersToCleanup) {
+        node.removeAttribute?.(attr);
+      }
+    }
+  }
+
+  // Ưu tiên 2: Bảo đảm trạng thái checked trong Isolated World & tô viền xanh nhận diện phương án đã chọn
   optionsList.forEach((opt) => {
     const shouldBeChecked = finalSelectedLetters.includes(opt.letter);
     toggleChoiceOption(opt, shouldBeChecked);
   });
+
+  return true;
 }
 
 function forceMouseClick(element, desiredCheckedState = true) {

@@ -60,7 +60,7 @@ const EXCLUDED_MODEL_PATTERNS = [
 const MODEL_CACHE_TTL_MS = 60 * 60 * 1000;
 
 chrome.runtime.onInstalled.addListener(() => {
-  console.log("Coursera Solver Service Worker v1.4 Ready");
+  console.log("Coursera Solver Service Worker v1.5 Ready");
 });
 
 /**
@@ -454,6 +454,355 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         });
 
         sendResponse(execResults?.[0]?.result || { ok: false });
+        return;
+      }
+
+      if (
+        request.action === "EXTRACT_CODE_BLOCKS_MAIN_WORLD" &&
+        sender?.tab?.id
+      ) {
+        const execResults = await chrome.scripting.executeScript({
+          target: { tabId: sender.tab.id },
+          world: "MAIN",
+          func: () => {
+            let extractedCount = 0;
+
+            const stampCode = (domNode, rawVal, isReadOnly) => {
+              if (!domNode || typeof domNode.setAttribute !== "function") return;
+              const clean = String(rawVal ?? "")
+                .replace(/[\u200B-\u200D\uFEFF]/g, "")
+                .replace(/\r\n/g, "\n")
+                .trim();
+              if (clean) {
+                domNode.setAttribute("data-coursera-code-text", clean);
+                extractedCount++;
+              }
+              if (isReadOnly === true) {
+                domNode.setAttribute("data-coursera-code-ro", "1");
+              }
+            };
+
+            // 1. Monaco Editor instances (lấy 100% nội dung gốc kể cả các dòng bị cuộn khuất)
+            try {
+              const editors = window.monaco?.editor?.getEditors?.() || [];
+              const roOptionId = window.monaco?.editor?.EditorOption?.readOnly;
+              for (const ed of editors) {
+                const dom = ed?.getDomNode?.();
+                const val = ed?.getValue?.();
+                const isRo =
+                  (roOptionId !== undefined &&
+                    Boolean(ed?.getOption?.(roOptionId))) ||
+                  Boolean(ed?.getRawOptions?.()?.readOnly);
+                if (dom) stampCode(dom, val, isRo);
+              }
+            } catch (_) {}
+
+            // 2. CodeMirror 5
+            document.querySelectorAll(".CodeMirror").forEach((cmNode) => {
+              try {
+                const cm = cmNode.CodeMirror;
+                if (cm && typeof cm.getValue === "function") {
+                  stampCode(
+                    cmNode,
+                    cm.getValue(),
+                    Boolean(cm.getOption?.("readOnly")),
+                  );
+                }
+              } catch (_) {}
+            });
+
+            // 3. CodeMirror 6
+            document.querySelectorAll(".cm-editor").forEach((cm6Node) => {
+              try {
+                const contentEl = cm6Node.querySelector(".cm-content");
+                const view =
+                  cm6Node.cmView?.view ||
+                  contentEl?.cmView?.view ||
+                  contentEl?.parentElement?.cmView?.view;
+                if (view?.state?.doc) {
+                  const isRo =
+                    contentEl?.getAttribute("aria-readonly") === "true" ||
+                    Boolean(view.state.readOnly);
+                  stampCode(cm6Node, view.state.doc.toString(), isRo);
+                }
+              } catch (_) {}
+            });
+
+            // 4. Ace Editor
+            document.querySelectorAll(".ace_editor").forEach((aceNode) => {
+              try {
+                const aceInst =
+                  aceNode.env?.editor ||
+                  (typeof window.ace?.edit === "function"
+                    ? window.ace.edit(aceNode)
+                    : null);
+                if (aceInst && typeof aceInst.getValue === "function") {
+                  stampCode(
+                    aceNode,
+                    aceInst.getValue(),
+                    Boolean(aceInst.getReadOnly?.()),
+                  );
+                }
+              } catch (_) {}
+            });
+
+            // 5. React Fiber fallback (đọc thẳng prop value / code / expression của Coursera rc-CodeBlock & CDS CodeBlock)
+            const codeContainers = document.querySelectorAll(
+              '.rc-CodeBlock, [class*="CodeBlock"], [class*="codeBlock"], [data-testid*="code-block"], [data-testid*="CodeBlock"], .monaco-editor, .CodeMirror, .cm-editor, .ace_editor',
+            );
+            codeContainers.forEach((node) => {
+              if (node.getAttribute("data-coursera-code-text")) return;
+              try {
+                const keys = Object.keys(node);
+                const fiberKey = keys.find(
+                  (k) =>
+                    k.startsWith("__reactFiber$") ||
+                    k.startsWith("__reactInternalInstance$"),
+                );
+                let fiber = fiberKey ? node[fiberKey] : null;
+                for (let depth = 0; fiber && depth < 30; depth++) {
+                  const p = fiber.memoizedProps || fiber.pendingProps;
+                  if (p && typeof p === "object") {
+                    const candidate =
+                      (typeof p.value === "string" && p.value) ||
+                      (typeof p.defaultValue === "string" && p.defaultValue) ||
+                      (typeof p.code === "string" && p.code) ||
+                      (typeof p.expression === "string" && p.expression) ||
+                      (typeof p.rawCode === "string" && p.rawCode) ||
+                      (typeof p.initialValue === "string" && p.initialValue) ||
+                      (typeof p.children === "string" && p.children) ||
+                      "";
+                    const isRo =
+                      p.readOnly === true ||
+                      p.isReadOnly === true ||
+                      p.editable === false;
+                    if (candidate.trim()) {
+                      stampCode(node, candidate, isRo);
+                      break;
+                    }
+                  }
+                  fiber = fiber.return;
+                }
+              } catch (_) {}
+            });
+
+            return { ok: true, extractedCount };
+          },
+        });
+
+        sendResponse(execResults?.[0]?.result || { ok: false, extractedCount: 0 });
+        return;
+      }
+
+      if (
+        request.action === "SELECT_CHOICE_OPTIONS_MAIN_WORLD" &&
+        sender?.tab?.id &&
+        Array.isArray(request.operations)
+      ) {
+        const execResults = await chrome.scripting.executeScript({
+          target: { tabId: sender.tab.id },
+          world: "MAIN",
+          args: [request.operations],
+          func: async (operations) => {
+            const fireClickSequence = (el) => {
+              if (!el) return;
+              const rect =
+                typeof el.getBoundingClientRect === "function"
+                  ? el.getBoundingClientRect()
+                  : { left: 0, top: 0, width: 10, height: 10 };
+              const clientX = rect.left + Math.max(2, rect.width / 2);
+              const clientY = rect.top + Math.max(2, rect.height / 2);
+              const evInit = {
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+                view: window,
+                clientX,
+                clientY,
+                button: 0,
+                buttons: 1,
+              };
+              try {
+                el.dispatchEvent(new PointerEvent("pointerdown", evInit));
+              } catch (_) {}
+              el.dispatchEvent(new MouseEvent("mousedown", evInit));
+              try {
+                el.dispatchEvent(
+                  new PointerEvent("pointerup", { ...evInit, buttons: 0 }),
+                );
+              } catch (_) {}
+              el.dispatchEvent(
+                new MouseEvent("mouseup", { ...evInit, buttons: 0 }),
+              );
+              if (typeof el.click === "function") {
+                el.click();
+              } else {
+                el.dispatchEvent(
+                  new MouseEvent("click", { ...evInit, buttons: 0 }),
+                );
+              }
+            };
+
+            const isSelectedNow = (inp, roleEl) => {
+              if (inp) return Boolean(inp.checked);
+              if (roleEl) return roleEl.getAttribute("aria-checked") === "true";
+              return false;
+            };
+
+            const triggerReactChangeHandler = (nodes, inp, desired) => {
+              for (const n of nodes) {
+                if (!n) continue;
+                const propKey = Object.keys(n).find((k) =>
+                  k.startsWith("__reactProps$"),
+                );
+                const props = propKey ? n[propKey] : null;
+                if (props) {
+                  const fakeTarget = inp || n;
+                  const synEv = {
+                    type: "change",
+                    target: fakeTarget,
+                    currentTarget: n,
+                    nativeEvent: new Event("change", { bubbles: true }),
+                    bubbles: true,
+                    cancelable: true,
+                    defaultPrevented: false,
+                    preventDefault() {
+                      this.defaultPrevented = true;
+                    },
+                    stopPropagation() {},
+                    isDefaultPrevented: () => false,
+                    isPropagationStopped: () => false,
+                    persist() {},
+                  };
+                  if (typeof props.onChange === "function") {
+                    try {
+                      props.onChange(synEv);
+                      return true;
+                    } catch (_) {}
+                  }
+                  if (desired && typeof props.onClick === "function") {
+                    try {
+                      props.onClick({ ...synEv, type: "click" });
+                      return true;
+                    } catch (_) {}
+                  }
+                }
+              }
+              return false;
+            };
+
+            let applied = 0;
+            const nativeCheckedSetter = Object.getOwnPropertyDescriptor(
+              window.HTMLInputElement?.prototype || {},
+              "checked",
+            )?.set;
+
+            for (const op of operations) {
+              const inp = document.querySelector(
+                `[data-coursera-choice-inp="${op.markerId}"]`,
+              );
+              const box = document.querySelector(
+                `[data-coursera-choice-box="${op.markerId}"]`,
+              );
+              const roleEl =
+                (box?.matches?.('[role="radio"], [role="checkbox"]') && box) ||
+                box?.querySelector?.('[role="radio"], [role="checkbox"]') ||
+                inp?.closest?.('[role="radio"], [role="checkbox"]') ||
+                null;
+
+              const desired = Boolean(op.shouldBeChecked);
+              if (isSelectedNow(inp, roleEl) === desired) {
+                applied++;
+                continue;
+              }
+
+              const scrollTarget = inp || roleEl || box;
+              scrollTarget?.scrollIntoView?.({
+                block: "nearest",
+                inline: "nearest",
+              });
+
+              const labelEl =
+                inp?.closest?.("label") ||
+                (inp?.id && window.CSS?.escape
+                  ? document.querySelector(
+                      `label[for="${window.CSS.escape(inp.id)}"]`,
+                    )
+                  : null) ||
+                box?.querySelector?.("label") ||
+                null;
+
+              const radioVisualWrapper =
+                inp?.closest?.(
+                  '[class*="Radio"], [class*="radio"], [class*="Checkbox"], [class*="checkbox"], [class*="SwitchBase"]',
+                ) || null;
+
+              // Bước 1: Click trực tiếp trên thẻ <input> trong MAIN World
+              if (inp && typeof inp.click === "function") {
+                inp.click();
+                await new Promise((r) => setTimeout(r, 35));
+              }
+
+              // Bước 2: Nếu React controlled state chưa cập nhật -> click vào vòng tròn visual / thẻ <label>
+              if (isSelectedNow(inp, roleEl) !== desired) {
+                const clickTarget = radioVisualWrapper || labelEl;
+                if (clickTarget && clickTarget !== inp) {
+                  fireClickSequence(clickTarget);
+                  await new Promise((r) => setTimeout(r, 35));
+                }
+              }
+
+              // Bước 3: Nếu là custom ARIA [role="radio" | "checkbox"]
+              if (isSelectedNow(inp, roleEl) !== desired && roleEl) {
+                fireClickSequence(roleEl);
+                await new Promise((r) => setTimeout(r, 35));
+              }
+
+              // Bước 4: Đồng bộ trực tiếp React 18 _valueTracker + native checked setter + React Props handler
+              if (isSelectedNow(inp, roleEl) !== desired && inp) {
+                const prev = Boolean(inp.checked);
+                if (nativeCheckedSetter) {
+                  nativeCheckedSetter.call(inp, desired);
+                } else {
+                  inp.checked = desired;
+                }
+                if (
+                  inp._valueTracker &&
+                  typeof inp._valueTracker.setValue === "function"
+                ) {
+                  inp._valueTracker.setValue(String(prev));
+                }
+                inp.dispatchEvent(
+                  new MouseEvent("click", {
+                    bubbles: true,
+                    cancelable: true,
+                    view: window,
+                  }),
+                );
+                inp.dispatchEvent(new Event("input", { bubbles: true }));
+                inp.dispatchEvent(new Event("change", { bubbles: true }));
+                await new Promise((r) => setTimeout(r, 35));
+
+                if (isSelectedNow(inp, roleEl) !== desired) {
+                  triggerReactChangeHandler(
+                    [inp, radioVisualWrapper, labelEl, roleEl, box],
+                    inp,
+                    desired,
+                  );
+                  await new Promise((r) => setTimeout(r, 35));
+                }
+              }
+
+              if (isSelectedNow(inp, roleEl) === desired) {
+                applied++;
+              }
+            }
+
+            return { ok: true, applied };
+          },
+        });
+
+        sendResponse(execResults?.[0]?.result || { ok: false, applied: 0 });
         return;
       }
 

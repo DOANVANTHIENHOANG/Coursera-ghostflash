@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Coursera Auto Solver & Module Runner",
-  "version": "1.4",
+  "version": "1.5",
   "description": "Tự động giải bài tập và quét Module Challenge trên Coursera nhanh chóng bằng AI — Phát triển bởi Đoàn Văn Thiên Hoàng.",
   "author": "Đoàn Văn Thiên Hoàng",
   "icons": {
