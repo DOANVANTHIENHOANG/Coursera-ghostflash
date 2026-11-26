@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Coursera AI Solver</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --in-oklab: ;
+        --bg-app: #f3f6fb;
+        --bg-card: #ffffff;
+        --bg-subtle: #f1f5f9;
+        --text-primary: #0f172a;
+        --text-secondary: #475569;
+        --border-subtle: #cbd5e1;
+        --border-control: #64748b;
+        --brand-primary: #0056d2;
+        --brand-dark: #003b95;
+        --emerald-text: #0f5132;
+        --emerald-bg: #ecfdf5;
+        --emerald-border: #15803d;
+        --danger-text: #991b1b;
+        --danger-bg: #fef2f2;
+        --danger-border: #dc2626;
+        --shadow-card:
+          0 1px 2px rgba(15, 23, 42, 0.05),
+          0 4px 12px rgba(15, 23, 42, 0.06);
+        --shadow-primary:
+          0 2px 4px rgba(0, 86, 210, 0.2),
+          0 6px 14px rgba(0, 86, 210, 0.22);
+      }
+
+      @supports (background: linear-gradient(in oklab, white, black)) {
+        :root {
+          --in-oklab: in oklab;
+        }
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg-app: #0f172a;
+          --bg-card: #1e293b;
+          --bg-subtle: #0f172a;
+          --text-primary: #f8fafc;
+          --text-secondary: #cbd5e1;
+          --border-subtle: #334155;
+          --border-control: #94a3b8;
+          --brand-primary: #3b82f6;
+          --brand-dark: #1d4ed8;
+          --emerald-text: #86efac;
+          --emerald-bg: #052e16;
+          --emerald-border: #22c55e;
+          --danger-text: #fca5a5;
+          --danger-bg: #450a0a;
+          --danger-border: #ef4444;
+          --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.35);
+          --shadow-primary: 0 4px 14px rgba(37, 99, 235, 0.35);
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        width: 340px;
+        margin: 0;
+        font-family:
+          "Segoe UI",
+          system-ui,
+          -apple-system,
+          sans-serif;
+        background: var(--bg-app);
+        color: var(--text-primary);
+      }
+
+      /* 1. Header Thương Hiệu */
+      .app-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 13px 16px;
+        background: linear-gradient(
+          135deg var(--in-oklab),
+          #003b95,
+          #0056d2 60%,
+          #0b6ef3
+        );
+        color: #ffffff;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+      }
+
+      .brand-row {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+
+      .brand-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.18);
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        flex-shrink: 0;
+      }
+
+      .brand-text h1 {
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: 0.2px;
+        margin: 0;
+        color: #ffffff;
+      }
+
+      .brand-subtitle {
+        display: block;
+        font-size: 10.5px;
+        color: rgba(255, 255, 255, 0.86);
+        margin-top: 1px;
+      }
+
+      .version-badge {
+        font-size: 10px;
+        font-weight: 700;
+        padding: 3px 7px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.18);
+        border: 1px solid rgba(255, 255, 255, 0.3);
+        color: #ffffff;
+        letter-spacing: 0.3px;
+      }
+
+      /* 2. Khu vực Nội dung chính */
+      main {
+        padding: 12px 14px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .config-card {
+        background: var(--bg-card);
+        border: 1px solid var(--border-subtle);
+        border-radius: 12px;
+        padding: 12px;
+        box-shadow: var(--shadow-card);
+      }
+
+      .field-group {
+        margin-bottom: 10px;
+        text-align: left;
+      }
+
+      .label-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 5px;
+      }
+
+      .field-group label {
+        font-size: 11.5px;
+        font-weight: 700;
+        color: var(--text-primary);
+      }
+
+      .key-chips {
+        display: inline-flex;
+        gap: 4px;
+      }
+
+      .chip {
+        font-size: 9.5px;
+        font-weight: 600;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: var(--bg-subtle);
+        color: var(--text-secondary);
+        border: 1px solid var(--border-subtle);
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      }
+
+      .api-input-group {
+        display: flex;
+        gap: 5px;
+      }
+
+      input[type="password"],
+      input[type="text"],
+      select {
+        width: 100%;
+        height: 34px;
+        padding: 0 10px;
+        font: inherit;
+        font-size: 12px;
+        border: 1px solid var(--border-control);
+        border-radius: 7px;
+        background: var(--bg-subtle);
+        color: var(--text-primary);
+        transition:
+          border-color 0.15s ease,
+          background-color 0.15s ease;
+      }
+
+      input[type="password"]:focus,
+      input[type="text"]:focus,
+      select:focus {
+        background: var(--bg-card);
+      }
+
+      .api-input-group input {
+        flex: 1;
+        min-width: 0;
+      }
+
+      select {
+        appearance: none;
+        padding-right: 28px;
+        cursor: pointer;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+        background-repeat: no-repeat;
+        background-position: right 9px center;
+      }
+
+      input:focus-visible,
+      select:focus-visible,
+      button:focus-visible {
+        outline: 2px solid var(--brand-primary);
+        outline-offset: 2px;
+      }
+
+      .helper-btn {
+        height: 34px;
+        padding: 0 9px;
+        background: var(--bg-subtle);
+        color: var(--text-primary);
+        border: 1px solid var(--border-control);
+        border-radius: 7px;
+        cursor: pointer;
+        font-size: 11px;
+        font-weight: 600;
+        white-space: nowrap;
+        transition: background-color 0.15s ease;
+      }
+
+      .helper-btn:hover {
+        background: var(--border-subtle);
+      }
+
+      .clear-btn {
+        background: var(--danger-bg);
+        color: var(--danger-text);
+        border-color: var(--danger-border);
+      }
+
+      .clear-btn:hover {
+        opacity: 0.9;
+      }
+
+      .key-preview {
+        margin-top: 6px;
+        padding: 4px 8px;
+        border-radius: 6px;
+        background: var(--bg-subtle);
+        border: 1px solid var(--border-subtle);
+        font-size: 10.5px;
+        color: var(--text-secondary);
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .key-preview[data-state="valid"] {
+        background: var(--emerald-bg);
+        color: var(--emerald-text);
+        border-color: var(--emerald-border);
+      }
+
+      .key-preview[data-state="warn"] {
+        background: var(--danger-bg);
+        color: var(--danger-text);
+        border-color: var(--danger-border);
+      }
+
+      /* Nút Kiểm tra & Lưu cấu hình (Tonal Secondary trong Card) */
+      .save-btn {
+        width: 100%;
+        height: 34px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 0 12px;
+        background: var(--emerald-bg);
+        color: var(--emerald-text);
+        border: 1.5px solid var(--emerald-border);
+        border-radius: 8px;
+        cursor: pointer;
+        font-weight: 700;
+        font-size: 12px;
+        transition:
+          transform 0.1s ease,
+          filter 0.15s ease;
+      }
+
+      .save-btn:hover {
+        filter: brightness(0.97);
+      }
+
+      .save-btn:active {
+        transform: translateY(1px);
+      }
+
+      .save-btn:disabled {
+        opacity: 0.65;
+        cursor: wait;
+      }
+
+      /* 3. Cụm nút Hành động Tự động (Phân cấp thị giác rõ ràng) */
+      .action-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .solve-btn {
+        width: 100%;
+        height: 42px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 0 14px;
+        background: linear-gradient(
+          135deg var(--in-oklab),
+          #0056d2,
+          #003b95
+        );
+        color: #ffffff;
+        border: 1px solid transparent;
+        border-radius: 10px;
+        cursor: pointer;
+        font-weight: 700;
+        font-size: 12.5px;
+        letter-spacing: 0.2px;
+        box-shadow: var(--shadow-primary);
+        transition:
+          transform 0.1s ease,
+          filter 0.15s ease;
+      }
+
+      .solve-btn:hover {
+        filter: brightness(1.06);
+      }
+
+      .solve-btn:active {
+        transform: translateY(1px);
+      }
+
+      .batch-btn {
+        height: 38px;
+        background: var(--bg-card);
+        color: var(--brand-primary);
+        border: 1.5px solid var(--brand-primary);
+        box-shadow: none;
+        font-size: 12px;
+      }
+
+      .batch-btn:hover {
+        background: var(--bg-subtle);
+        filter: none;
+      }
+
+      /* 4. Hộp thông báo trạng thái (Status Callout) */
+      #status {
+        --status-border: var(--border-subtle);
+        --status-bg: var(--bg-card);
+        --status-fg: var(--text-primary);
+        padding: 9px 11px;
+        border-radius: 9px;
+        border: 1px solid var(--border-subtle);
+        border-left: 3.5px solid var(--status-border);
+        background: var(--status-bg);
+        color: var(--status-fg);
+        font-size: 11.5px;
+        font-weight: 600;
+        line-height: 1.45;
+        word-break: break-word;
+        text-align: left;
+      }
+
+      #status[data-tone="success"] {
+        --status-border: var(--emerald-border);
+        --status-bg: var(--emerald-bg);
+        --status-fg: var(--emerald-text);
+      }
+
+      #status[data-tone="error"] {
+        --status-border: var(--danger-border);
+        --status-bg: var(--danger-bg);
+        --status-fg: var(--danger-text);
+      }
+
+      #status[data-tone="loading"] {
+        --status-border: var(--brand-primary);
+      }
+
+      /* 5. Footer Tác Giả */
+      .popup-footer {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 9px 14px 11px;
+        border-top: 1px solid var(--border-subtle);
+        background: var(--bg-card);
+        font-size: 11px;
+        color: var(--text-secondary);
+      }
+
+      .author-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--bg-subtle);
+        border: 1px solid var(--border-subtle);
+        color: var(--brand-primary);
+        font-weight: 700;
+      }
+
+      @media (forced-colors: active) {
+        .app-header,
+        .config-card,
+        .solve-btn,
+        .save-btn,
+        #status,
+        .author-pill {
+          border: 1px solid ButtonText;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="app-header">
+      <div class="brand-row">
+        <span class="brand-icon" aria-hidden="true">
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="#ffffff"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+          </svg>
+        </span>
+        <div class="brand-text">
+          <h1 id="popupTitle">Coursera AI Solver</h1>
+          <span class="brand-subtitle">Auto Quiz &amp; Module Runner</span>
+        </div>
+      </div>
+      <span class="version-badge">v1.4</span>
+    </header>
+
+    <main>
+      <section class="config-card">
+        <form id="settingsForm" aria-labelledby="popupTitle" novalidate>
+          <div class="field-group">
+            <div class="label-row">
+              <label for="apiKey">Khóa kết nối AI</label>
+              <span class="key-chips" aria-hidden="true">
+                <span class="chip">AQ.</span>
+                <span class="chip">AIza</span>
+                <span class="chip">gsk_</span>
+              </span>
+            </div>
+            <div class="api-input-group">
+              <input
+                type="password"
+                id="apiKey"
+                name="apiKey"
+                placeholder="Dán mã AQ..., AIza... hoặc gsk_..."
+                aria-describedby="keyPreview"
+                autocomplete="off"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                required
+              />
+              <button
+                type="button"
+                id="toggleKeyBtn"
+                class="helper-btn"
+                aria-pressed="false"
+                aria-label="Hiện API Key"
+              >
+                Hiện
+              </button>
+              <button
+                type="button"
+                id="clearKeyBtn"
+                class="helper-btn clear-btn"
+                aria-label="Xóa API Key cũ"
+              >
+                Xóa
+              </button>
+            </div>
+            <div id="keyPreview" class="key-preview">
+              Trạng thái: Chưa nhập khóa API
+            </div>
+          </div>
+
+          <div class="field-group">
+            <div class="label-row">
+              <label for="modelSelect">Mô hình xử lý</label>
+            </div>
+            <select id="modelSelect" name="geminiModel">
+              <option value="auto">
+                ⚡ Tự động chọn model nhanh &amp; ổn định nhất
+              </option>
+            </select>
+          </div>
+
+          <button type="submit" id="saveKeyBtn" class="save-btn">
+            <svg
+              aria-hidden="true"
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.4"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M20 6 9 17l-5-5" />
+            </svg>
+            <span>Lưu &amp; Kiểm tra kết nối</span>
+          </button>
+        </form>
+      </section>
+
+      <div class="action-stack">
+        <button type="button" id="solveBtn" class="solve-btn">
+          <svg
+            aria-hidden="true"
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+          </svg>
+          <span>Giải bài trang hiện tại</span>
+        </button>
+
+        <button type="button" id="batchModuleBtn" class="solve-btn batch-btn">
+          <svg
+            aria-hidden="true"
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <rect x="3" y="3" width="7" height="7" rx="1" />
+            <rect x="14" y="3" width="7" height="7" rx="1" />
+            <rect x="14" y="14" width="7" height="7" rx="1" />
+            <rect x="3" y="14" width="7" height="7" rx="1" />
+          </svg>
+          <span>Mở toàn bộ Module Challenge</span>
+        </button>
+      </div>
+
+      <div id="status" role="status" aria-live="polite">
+        ⚡ Sẵn sàng hỗ trợ giải bài tự động!
+      </div>
+    </main>
+
+    <footer class="popup-footer">
+      <span>Phát triển bởi</span>
+      <strong class="author-pill">Đoàn Văn Thiên Hoàng</strong>
+    </footer>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
