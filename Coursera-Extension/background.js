@@ -60,7 +60,7 @@ const EXCLUDED_MODEL_PATTERNS = [
 const MODEL_CACHE_TTL_MS = 60 * 60 * 1000;
 
 chrome.runtime.onInstalled.addListener(() => {
-  console.log("Coursera Solver Service Worker v1.5 Ready");
+  console.log("Coursera Solver Service Worker v1.7 Ready");
 });
 
 /**

@@ -2,7 +2,11 @@
 var ALL_QUESTION_BLOCKS_SELECTOR = [
   '[data-testid^="part-Submission_"]',
   '[data-testid*="MultipleChoice"]',
+  '[data-testid*="SingleChoice"]',
   '[data-testid*="Checkbox"]',
+  '[data-testid*="FillIn"]',
+  '[data-testid*="Cloze"]',
+  '[data-testid*="QuizQuestion"]',
   '[data-testid*="ReflectQuestion"]',
   '[data-testid*="RichTextQuestion"]',
   '[data-testid*="ShortAnswer"]',
@@ -11,6 +15,8 @@ var ALL_QUESTION_BLOCKS_SELECTOR = [
   '[data-testid*="CodeExpression"]',
   '[data-testid*="CodeQuestion"]',
   ".rc-FormPartsQuestion",
+  ".rc-QuestionView",
+  ".cds-Question",
 ].join(", ");
 
 var CODE_BLOCK_SELECTOR = [
@@ -72,9 +78,26 @@ function runCourseraBatchSolveExclusive() {
   return activeSolvePromise;
 }
 
+var COURSE_QUIZ_LINK_SELECTOR = [
+  'a[href*="/assignment-submission/"]',
+  'a[href*="/quiz/"]',
+  'a[href*="/exam/"]',
+].join(", ");
+
 async function expandAllModules() {
-  const closedAccordions = document.querySelectorAll(
-    'button.cds-AccordionHeader-button[aria-expanded="false"]',
+  const closedAccordions = Array.from(
+    document.querySelectorAll(
+      [
+        'button.cds-AccordionHeader-button[aria-expanded="false"]',
+        '[data-testid*="accordion"] button[aria-expanded="false"]',
+        '[data-testid*="module"] button[aria-expanded="false"]',
+        '.rc-CollapsibleLesson [aria-expanded="false"]',
+        '.rc-ModuleSection [aria-expanded="false"]',
+      ].join(", "),
+    ),
+  ).filter(
+    (btn) =>
+      !btn.closest?.("header") && btn.getAttribute("aria-haspopup") !== "menu",
   );
 
   closedAccordions.forEach((btn) => {
@@ -82,67 +105,126 @@ async function expandAllModules() {
   });
 
   if (closedAccordions.length > 0) {
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => setTimeout(r, 450));
   }
+}
+
+function normalizeViText(str) {
+  return String(str || "")
+    .normalize("NFC")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Tìm khung bao của ĐÚNG 1 bài học duy nhất (tránh leo nhầm lên thẻ <li> của cả Module chứa icon hoàn thành của video khác!)
+ */
+function resolveAssignmentItemRow(link, allLessonLinks) {
+  let best = link;
+  let curr = link.parentElement;
+  while (curr && curr !== document.body) {
+    const linkCount = allLessonLinks.filter(
+      (other) => curr === other || curr.contains?.(other),
+    ).length;
+    if (linkCount > 1) break;
+    best = curr;
+    if ((curr.tagName || "").toUpperCase() === "LI") break;
+    curr = curr.parentElement;
+  }
+  return best;
 }
 
 async function scanAndOpenAllModuleChallenges() {
   await expandAllModules();
 
   const assignmentLinks = Array.from(
-    document.querySelectorAll('a[href*="/assignment-submission/"]'),
+    document.querySelectorAll(COURSE_QUIZ_LINK_SELECTOR),
   );
 
   if (assignmentLinks.length === 0) {
     return "⚠️ Không tìm thấy bài tập nào trên trang!";
   }
 
+  const allLessonLinks = Array.from(
+    document.querySelectorAll(
+      'a[href*="/learn/"], a[href*="/assignment-submission/"], a[href*="/quiz/"], a[href*="/exam/"]',
+    ),
+  );
+  const scopeLinks =
+    allLessonLinks.length >= assignmentLinks.length
+      ? allLessonLinks
+      : assignmentLinks;
+
   const urlsToOpen = [];
+  let challengeCount = 0;
+  let practiceCount = 0;
 
   assignmentLinks.forEach((link) => {
     const rawHref = link.getAttribute("href") || "";
-    const href = rawHref.toLowerCase();
-    const ariaLabel = (link.getAttribute("aria-label") || "").toLowerCase();
-    const itemNameElem =
-      link.querySelector('[data-test="rc-ItemName"]') ||
-      link.querySelector(".css-u7fh1q");
-    const itemName = itemNameElem ? itemNameElem.innerText.toLowerCase() : "";
+    if (!rawHref) return;
+
+    // Chuẩn hóa URL cơ sở (bỏ đuôi /attempt hoặc query rác để tránh mở trùng 2 link của cùng 1 bài)
+    const fullUrl = rawHref.startsWith("http")
+      ? rawHref
+      : `https://www.coursera.org${rawHref}`;
+    const canonicalUrl = fullUrl.replace(/\/attempt([/?#].*)?$/, "");
+
+    const itemRow = resolveAssignmentItemRow(link, scopeLinks);
+    const hrefNorm = normalizeViText(rawHref);
+    const ariaNorm = normalizeViText(link.getAttribute("aria-label") || "");
+    const linkTextNorm = normalizeViText(link.innerText || link.textContent || "");
+    const rowTextNorm = normalizeViText(
+      itemRow.innerText || itemRow.textContent || "",
+    );
+
+    const combinedMeta = `${hrefNorm} | ${ariaNorm} | ${linkTextNorm} | ${rowTextNorm}`;
 
     const isModuleChallenge =
-      href.includes("challenge") ||
-      ariaLabel.includes("challenge") ||
-      itemName.includes("challenge");
+      combinedMeta.includes("challenge") ||
+      combinedMeta.includes("thử thách");
 
-    if (isModuleChallenge) {
-      const parentContainer = link.closest("li") || link;
+    const isPracticeAssignment =
+      combinedMeta.includes("bài tập thực hành") ||
+      combinedMeta.includes("bài kiểm tra thực hành") ||
+      combinedMeta.includes("practice assignment") ||
+      combinedMeta.includes("practice quiz") ||
+      combinedMeta.includes("kiểm tra kiến thức của bạn") ||
+      combinedMeta.includes("test your knowledge");
 
+    if (isModuleChallenge || isPracticeAssignment) {
       const hasSuccessIcon =
-        link.querySelector('[data-testid="learn-item-success-icon"]') !==
-        null ||
-        parentContainer.querySelector(
-          '[data-testid="learn-item-success-icon"]',
+        link.querySelector?.(
+          '[data-testid="learn-item-success-icon"], [data-testid*="completed-icon"], svg[aria-label*="Completed"], svg[aria-label*="Đã hoàn thành"]',
+        ) !== null ||
+        itemRow.querySelector?.(
+          '[data-testid="learn-item-success-icon"], [data-testid*="completed-icon"], svg[aria-label*="Completed"], svg[aria-label*="Đã hoàn thành"]',
         ) !== null;
+
+      const statusScopeNorm = `${ariaNorm} | ${rowTextNorm}`;
       const isCompletedText =
-        ariaLabel.includes("đã hoàn thành") ||
-        ariaLabel.includes("completed") ||
-        (link.innerText || "").includes("100%");
+        statusScopeNorm.includes("đã hoàn thành") ||
+        statusScopeNorm.includes("đã vượt qua") ||
+        /(?:^|\s|\|)(?:100%|(?:completed|passed)\s*(?:[:•|-]|$))|(?:•|-|\|)\s*(?:completed|passed)\b/.test(
+          statusScopeNorm,
+        );
 
       const isCompleted = hasSuccessIcon || isCompletedText;
 
-      if (!isCompleted) {
-        const fullUrl = rawHref.startsWith("http")
-          ? rawHref
-          : `https://www.coursera.org${rawHref}`;
-
-        if (!urlsToOpen.includes(fullUrl)) {
-          urlsToOpen.push(fullUrl);
+      if (!isCompleted && !urlsToOpen.includes(canonicalUrl)) {
+        urlsToOpen.push(canonicalUrl);
+        if (isModuleChallenge) {
+          challengeCount++;
+        } else {
+          practiceCount++;
         }
       }
     }
   });
 
   if (urlsToOpen.length === 0) {
-    return "🎉 Tất cả bài Module Challenge trong khóa học này đã hoàn thành!";
+    return "🎉 Tất cả Module Challenge & Bài tập Thực hành đều đã hoàn thành!";
   }
 
   await chrome.runtime.sendMessage({
@@ -150,7 +232,13 @@ async function scanAndOpenAllModuleChallenges() {
     urls: urlsToOpen,
   });
 
-  return `🚀 Đã tìm thấy và mở ${urlsToOpen.length} bài Module Challenge!`;
+  const detailParts = [];
+  if (challengeCount > 0) detailParts.push(`${challengeCount} Challenge`);
+  if (practiceCount > 0) detailParts.push(`${practiceCount} Bài tập Thực hành`);
+  const detailSuffix =
+    detailParts.length > 0 ? ` (${detailParts.join(" + ")})` : "";
+
+  return `🚀 Đã tìm thấy và mở ${urlsToOpen.length} bài${detailSuffix}!`;
 }
 
 /**
@@ -173,7 +261,7 @@ function findQuestionBlocks() {
   );
 
   // Chỉ giữ lại các khối thực sự chứa input trả lời (tránh nhầm khối tiêu đề hoặc Honor Code)
-  return topLevelBlocks.filter((block) => {
+  const filteredBlocks = topLevelBlocks.filter((block) => {
     const testId = block.getAttribute("data-testid") || "";
     if (/agreement|honor/i.test(testId)) return false;
 
@@ -187,6 +275,41 @@ function findQuestionBlocks() {
 
     return hasInteractive;
   });
+
+  if (filteredBlocks.length > 0) {
+    return filteredBlocks;
+  }
+
+  // Dự phòng cho các bài Practice Quiz / Điền chỗ trống không dùng data-testid chuẩn (nhóm theo radiogroup / fieldset)
+  const fallbackGroups = Array.from(
+    document.querySelectorAll('fieldset, [role="radiogroup"], [role="group"]'),
+  ).filter((grp) => {
+    const idAndName = `${grp.id || ""} ${grp.getAttribute?.("data-testid") || ""}`;
+    if (/agreement|honor/i.test(idAndName)) return false;
+    return (
+      grp.querySelector?.(
+        'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]',
+      ) !== null
+    );
+  });
+
+  const resolvedFallback = [];
+  for (const grp of fallbackGroups) {
+    let container = grp;
+    const parent = grp.parentElement;
+    if (
+      parent &&
+      parent !== document.body &&
+      fallbackGroups.filter((g) => parent.contains?.(g)).length === 1
+    ) {
+      container = parent;
+    }
+    if (!resolvedFallback.some((b) => b === container || b.contains?.(container))) {
+      resolvedFallback.push(container);
+    }
+  }
+
+  return resolvedFallback;
 }
 
 function normalizeCodeLineText(str) {
@@ -263,8 +386,37 @@ function extractSingleCodeWidgetText(widget) {
 }
 
 /**
+ * Bảo toàn ký hiệu gạch chỗ trống "_____" trong câu hỏi Điền vào chỗ trống (kể cả khi Coursera vẽ vạch kẻ bằng thẻ <u>/<span> rỗng hoặc chuỗi &nbsp;!)
+ */
+function normalizeFillInBlankDomMarkers(cloneRoot) {
+  if (!cloneRoot || typeof cloneRoot.querySelectorAll !== "function") return;
+  const blankCandidates = Array.from(
+    cloneRoot.querySelectorAll(
+      'u, ins, [aria-label*="blank"], [aria-label*="Blank"], [aria-label*="chỗ trống"], [class*="blank"], [class*="Blank"], [data-testid*="blank"]',
+    ),
+  );
+  for (const node of blankCandidates) {
+    const raw = String(node.textContent || "").replace(
+      /[\u200B-\u200D\uFEFF\u00A0\s_＿]/g,
+      "",
+    );
+    if (raw.length === 0) {
+      node.textContent = " _____ ";
+    }
+  }
+}
+
+function normalizeBlankTextTokens(str) {
+  return String(str || "")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\u00A0{2,}/g, " _____ ")
+    .replace(/[＿_]{2,}/g, "_____")
+    .replace(/\u00A0/g, " ");
+}
+
+/**
  * Trích xuất văn bản sạch kết hợp đầy đủ nội dung các ô Code (SQL, Python, Bash... trên Monaco / CodeMirror / Ace)
- * mà không bị dính số dòng (gutter line numbers) hay ký tự ẩn \u200B / &nbsp;
+ * và bảo toàn chính xác vị trí gạch chỗ trống "_____" của câu hỏi Điền vào chỗ trống!
  */
 function extractCleanTextWithCode(rootNode, preserveCodeLineBreaks = true) {
   if (!rootNode) return "";
@@ -289,9 +441,22 @@ function extractCleanTextWithCode(rootNode, preserveCodeLineBreaks = true) {
   };
 
   if (!hasCodeStructure) {
-    const plain = String(rootNode.innerText ?? rootNode.textContent ?? "")
-      .replace(/[\u200B-\u200D\uFEFF]/g, "")
-      .replace(/\u00A0/g, " ");
+    let sourceText = "";
+    const hasBlankDom =
+      typeof rootNode.querySelector === "function" &&
+      rootNode.querySelector(
+        'u, ins, [aria-label*="blank"], [aria-label*="Blank"], [aria-label*="chỗ trống"], [class*="blank"], [class*="Blank"], [data-testid*="blank"]',
+      ) !== null;
+
+    if (hasBlankDom && typeof rootNode.cloneNode === "function") {
+      const blankClone = rootNode.cloneNode(true);
+      normalizeFillInBlankDomMarkers(blankClone);
+      sourceText = String(blankClone.innerText ?? blankClone.textContent ?? "");
+    } else {
+      sourceText = String(rootNode.innerText ?? rootNode.textContent ?? "");
+    }
+
+    const plain = normalizeBlankTextTokens(sourceText);
     let cleaned = preserveCodeLineBreaks
       ? plain
           .split(/\r?\n/)
@@ -780,7 +945,7 @@ function extractQuestionPrompt(block, optionsData = [], editorElem = null) {
 }
 
 async function handleAssignmentAutoRun(options = {}) {
-  if (!window.location.href.includes("/assignment-submission/")) {
+  if (!/\/(assignment-submission|quiz|exam)\//.test(window.location.href)) {
     return null;
   }
 
@@ -807,6 +972,7 @@ async function handleAssignmentAutoRun(options = {}) {
     const startBtn = await waitForElement(
       [
         'button[data-testid="CoverPageActionButton"]',
+        'a[data-testid="CoverPageActionButton"]',
         'button[data-e2e="CoverPageActionButton"]',
       ],
       startTimeout,
@@ -925,6 +1091,151 @@ async function hydrateLazyCodeBlocksAndExtractMainWorld(quizBlocks) {
   }
 }
 
+var ATTEMPT_MEMORY_STORAGE_KEY = "coursera_attempt_feedback_v1";
+
+function loadAttemptFeedbackMemory() {
+  try {
+    if (typeof sessionStorage === "undefined") return {};
+    const raw = sessionStorage.getItem(ATTEMPT_MEMORY_STORAGE_KEY);
+    return raw ? JSON.parse(raw) || {} : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveAttemptFeedbackMemory(mem) {
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    sessionStorage.setItem(ATTEMPT_MEMORY_STORAGE_KEY, JSON.stringify(mem));
+  } catch (_) {}
+}
+
+function makePromptMemoryKey(promptText) {
+  return normalizeViText(promptText).slice(0, 180);
+}
+
+/**
+ * Thu thập kết quả chấm điểm (câu Đúng 1/1 & câu Sai 0/1 kèm lời giải thích "Thử lại" của Coursera)
+ * để nếu làm lại lượt mới thì đạt độ chính xác tuyệt đối 100%!
+ */
+function harvestGradedFeedbackFromBlocks(quizBlocks) {
+  const mem = loadAttemptFeedbackMemory();
+  let updated = false;
+
+  for (const block of quizBlocks) {
+    const opts = extractChoiceOptions(block);
+    if (opts.length === 0) continue;
+
+    const checkedOpts = opts.filter((o) => Boolean(o.input?.checked));
+    if (checkedOpts.length === 0) continue;
+
+    const qPrompt = extractQuestionPrompt(block, opts, null);
+    const key = makePromptMemoryKey(qPrompt);
+    if (!key) continue;
+
+    const fullBlockText = String(block.innerText || block.textContent || "")
+      .normalize("NFC")
+      .trim();
+    const isZeroPoints = /\b0\s*\/\s*[1-9]\d*\s*(điểm|point|points)\b/i.test(
+      fullBlockText,
+    );
+    const hasRetryWarning =
+      /(?:^|\n)\s*(?:ⓧ|✖|✕)?\s*(?:thử lại|try again|incorrect|không chính xác|chưa đúng)\b/i.test(
+        fullBlockText,
+      );
+    const isFullPoints =
+      !isZeroPoints &&
+      !hasRetryWarning &&
+      /\b([1-9]\d*)\s*\/\s*\1\s*(điểm|point|points)\b/i.test(fullBlockText);
+
+    const entry = mem[key] || { wrongTexts: [], correctTexts: [], hint: "" };
+
+    if (isFullPoints && checkedOpts.length === 1) {
+      const rightTxt = normalizeComparableSqlOrText(checkedOpts[0].text);
+      if (rightTxt && !entry.correctTexts.includes(rightTxt)) {
+        entry.correctTexts.push(rightTxt);
+        updated = true;
+      }
+    } else if (isZeroPoints || hasRetryWarning) {
+      if (checkedOpts.length === 1) {
+        const wrongTxt = normalizeComparableSqlOrText(checkedOpts[0].text);
+        if (wrongTxt && !entry.wrongTexts.includes(wrongTxt)) {
+          entry.wrongTexts.push(wrongTxt);
+          updated = true;
+        }
+      }
+
+      // Trích xuất gợi ý giải thích bên dưới nhãn "Thử lại" / "Incorrect" (VD: "...giảm thiểu các rủi ro cụ thể.")
+      const lines = fullBlockText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const retryIdx = lines.findIndex((l) =>
+        /^(?:ⓧ|✖|✕)?\s*(?:thử lại|try again|incorrect|không chính xác)$/i.test(
+          l,
+        ),
+      );
+      if (retryIdx !== -1 && lines[retryIdx + 1]) {
+        entry.hint = lines.slice(retryIdx + 1, retryIdx + 3).join(" ");
+        updated = true;
+      }
+    }
+
+    mem[key] = entry;
+  }
+
+  if (updated) {
+    saveAttemptFeedbackMemory(mem);
+  }
+  return mem;
+}
+
+function areAllQuizBlocksLocked(quizBlocks) {
+  if (quizBlocks.length === 0) return false;
+  const interactiveInputs = [];
+  for (const b of quizBlocks) {
+    const inps = Array.from(
+      b.querySelectorAll(
+        'input[type="radio"], input[type="checkbox"], input[type="text"]:not([aria-hidden="true"]), textarea:not([aria-hidden="true"])',
+      ),
+    ).filter(
+      (inp) =>
+        !inp.classList?.contains("inputarea") &&
+        !inp.classList?.contains("ace_text-input") &&
+        !inp.closest?.(CODE_BLOCK_SELECTOR),
+    );
+    interactiveInputs.push(...inps);
+  }
+  return (
+    interactiveInputs.length > 0 &&
+    interactiveInputs.every(
+      (inp) =>
+        inp.disabled === true ||
+        inp.hasAttribute?.("disabled") ||
+        inp.getAttribute?.("aria-disabled") === "true",
+    )
+  );
+}
+
+function findRetakeOrStartButton() {
+  const direct = document.querySelector(
+    'button[data-testid="CoverPageActionButton"], a[data-testid="CoverPageActionButton"], button[data-e2e="CoverPageActionButton"], button[data-testid*="retake"], button[data-testid*="retry"]',
+  );
+  if (direct) return direct;
+
+  const buttons = Array.from(
+    document.querySelectorAll('button, a[role="button"]'),
+  ).filter((b) => !b.closest?.("header, [role='dialog']"));
+
+  return (
+    buttons.find((b) =>
+      /^(thử lại|làm lại|làm lại bài|bắt đầu lại|tiếp tục|try again|retake|retake quiz|start again)$/i.test(
+        normalizeViText(b.innerText || b.textContent || ""),
+      ),
+    ) || null
+  );
+}
+
 async function runCourseraBatchSolve() {
   const storageData = await chrome.storage.local.get([
     "geminiApiKey",
@@ -939,16 +1250,34 @@ async function runCourseraBatchSolve() {
   let quizBlocks = findQuestionBlocks();
 
   if (quizBlocks.length === 0) {
-    const startBtn = document.querySelector(
-      'button[data-testid="CoverPageActionButton"], button[data-e2e="CoverPageActionButton"]',
-    );
+    const startBtn = findRetakeOrStartButton();
     if (startBtn) {
       forceMouseClick(startBtn);
       await waitForElement(ALL_QUESTION_BLOCKS_SELECTOR, 10000);
       await new Promise((r) => setTimeout(r, 600));
       quizBlocks = findQuestionBlocks();
     }
+  } else if (areAllQuizBlocksLocked(quizBlocks)) {
+    // Nếu đang ở màn hình xem kết quả chấm điểm (0/1 điểm, các nút tròn bị khóa xám):
+    // 1. Học ngay đáp án Đúng + gợi ý sửa câu Sai ("Thử lại: ...") trên màn hình
+    harvestGradedFeedbackFromBlocks(quizBlocks);
+    // 2. Tự động bấm nút "Thử lại / Try again" để mở lượt làm bài mới rồi điền ngay!
+    const retryBtn = findRetakeOrStartButton();
+    if (retryBtn) {
+      forceMouseClick(retryBtn);
+      let waited = 0;
+      while (waited < 8000) {
+        await new Promise((r) => setTimeout(r, 300));
+        waited += 300;
+        quizBlocks = findQuestionBlocks();
+        if (quizBlocks.length > 0 && !areAllQuizBlocksLocked(quizBlocks)) {
+          break;
+        }
+      }
+    }
   }
+
+  const feedbackMemory = harvestGradedFeedbackFromBlocks(quizBlocks);
 
   console.log(`Tìm thấy ${quizBlocks.length} khối câu hỏi Coursera.`);
 
@@ -999,9 +1328,41 @@ async function runCourseraBatchSolve() {
     if (optionsData.length > 0) {
       const questionType = isCheckboxQuestion ? "CHECKBOX" : "RADIO";
       const validLettersHint = optionsData.map((o) => o.letter).join("/");
-      const typeHint = isCheckboxQuestion
+      const isFillBlankChoice =
+        /_{2,}|điền vào chỗ trống|fill in the blank/i.test(questionText);
+
+      let typeHint = isCheckboxQuestion
         ? `(CHỌN NHIỀU ĐÁP ÁN - chỉ trả về chữ cái trong [${validLettersHint}], VD: "A,C")`
-        : `(CHỈ CHỌN 1 ĐÁP ÁN ĐÚNG - bắt buộc trả về DUY NHẤT 1 chữ cái trong [${validLettersHint}], tuyệt đối KHÔNG chép lại câu lệnh SQL/nội dung đáp án)`;
+        : isFillBlankChoice
+          ? `(ĐIỀN VÀO CHỖ TRỐNG BẰNG NÚT TRÒN - chọn DUY NHẤT 1 chữ cái trong [${validLettersHint}] khớp chính xác vào chỗ trống _____ theo thuật ngữ gốc chuẩn Coursera)`
+          : `(CHỈ CHỌN 1 ĐÁP ÁN ĐÚNG - bắt buộc trả về DUY NHẤT 1 chữ cái trong [${validLettersHint}], tuyệt đối KHÔNG chép lại câu lệnh SQL/nội dung đáp án)`;
+
+      const memEntry = feedbackMemory[makePromptMemoryKey(questionText)];
+      let memoryNote = "";
+      if (memEntry) {
+        if (memEntry.correctTexts?.length > 0) {
+          const verifiedOpt = optionsData.find((o) =>
+            memEntry.correctTexts.includes(normalizeComparableSqlOrText(o.text)),
+          );
+          if (verifiedOpt) {
+            memoryNote += `\n  [ĐÃ XÁC NHẬN ĐÚNG 100% Ở LƯỢT TRƯỚC -> CHỌN ${verifiedOpt.letter}]`;
+          }
+        } else {
+          const bannedLetters = optionsData
+            .filter((o) =>
+              memEntry.wrongTexts?.includes(
+                normalizeComparableSqlOrText(o.text),
+              ),
+            )
+            .map((o) => `${o.letter} ("${o.text}")`);
+          if (bannedLetters.length > 0) {
+            memoryNote += `\n  [CẤM CHỌN ĐÁP ÁN ĐÃ BỊ CHẤM SAI: ${bannedLetters.join(", ")}]`;
+          }
+          if (memEntry.hint) {
+            memoryNote += `\n  [GỢI Ý CHÍNH THỨC TỪ COURSERA: ${memEntry.hint}]`;
+          }
+        }
+      }
 
       const optionsTextBlock = optionsData
         .map((opt) => {
@@ -1019,7 +1380,7 @@ async function runCourseraBatchSolve() {
         options: optionsData,
       });
 
-      compiledPromptText += `Câu ${qNumber} ${typeHint}: ${questionText}\n${optionsTextBlock}\n\n`;
+      compiledPromptText += `Câu ${qNumber} ${typeHint}: ${questionText}${memoryNote}\n${optionsTextBlock}\n\n`;
     } else if (richEditor) {
       collectedQuestions.push({
         qNumber,
@@ -1051,15 +1412,16 @@ async function runCourseraBatchSolve() {
     return "❌ Không trích xuất được câu hỏi hợp lệ!";
   }
 
-  // Prompt chuẩn xác cho cả trắc nghiệm (kể cả trắc nghiệm SQL/Code), tự đánh giá, tự luận AI-Graded và ô nhập Code trực tiếp
+  // Prompt chuẩn xác cho cả trắc nghiệm, Điền vào chỗ trống nút tròn, trắc nghiệm SQL/Code, tự đánh giá, tự luận AI-Graded và ô nhập Code
   const finalPrompt = `Giải bài tập Coursera (Chủ đề trang: ${pageTitle}).
 QUY TẮC BẮT BUỘC:
-1. Câu (CHỈ CHỌN 1 ĐÁP ÁN ĐÚNG): "dap_an" CHỈ ĐƯỢC LÀ 1 CHỮ CÁI IN HOA duy nhất như "A", "B", "C", hoặc "D" (KỂ CẢ KHI ĐÁP ÁN LÀ CÂU LỆNH SQL/CODE, tuyệt đối KHÔNG viết câu lệnh SQL vào "dap_an" của câu trắc nghiệm!).
-2. Câu (CHỌN NHIỀU ĐÁP ÁN): "dap_an" chỉ gồm các chữ cái in hoa nối bằng dấu phẩy (VD: "A,B,C"). Với câu Self assessment hỏi các bước/phần hữu ích, chọn đầy đủ các ý hợp lý.
-3. Câu (ĐIỀN CÂU TRẢ LỜI NGẮN / VĂN BẢN) hoặc (ĐIỀN VĂN BẢN TỰ LUẬN): "dap_an" là bài làm hoàn chỉnh đáp ứng ĐẦY ĐỦ TẤT CẢ các ý đề bài yêu cầu (phân tách đoạn bằng "\\n\\n"). Viết đúng ngôn ngữ câu hỏi, KHÔNG thêm lời dẫn thừa.
-4. Câu (ĐIỀN TRUY VẤN SQL / ĐOẠN CODE TRỰC TIẾP): chỉ áp dụng cho câu KHÔNG có A/B/C/D; "dap_an" chứa câu lệnh SQL/code thuần túy (KHÔNG bọc markdown \`\`\`).
-5. CHỈ trả về JSON Array thuần túy:
-[{"cau":1,"dap_an":"A"},{"cau":2,"dap_an":"A,C"}]
+1. Câu (CHỈ CHỌN 1 ĐÁP ÁN ĐÚNG) hoặc (ĐIỀN VÀO CHỖ TRỐNG BẰNG NÚT TRÒN): "dap_an" CHỈ ĐƯỢC LÀ 1 CHỮ CÁI IN HOA duy nhất như "A", "B", "C", hoặc "D" (tuyệt đối KHÔNG viết từ cần điền hay câu lệnh SQL vào "dap_an", mà phải trả về CHỮ CÁI của nút tròn tương ứng!).
+2. ĐẶC BIỆT VỚI CÂU ĐIỀN VÀO CHỖ TRỐNG (_____) & BẢN DỊCH TIẾNG VIỆT COURSERA: Giao diện tiếng Việt của Coursera dịch máy từng từ từ tiếng Anh nên văn phong tiếng Việt có thể lạ (VD câu gốc "Security controls are safeguards designed to reduce _____ security risks" -> đáp án gốc "specific" bị Coursera dịch máy thành "riêng", trong khi lời giải dịch là "cụ thể"). Hãy luôn quy đổi câu hỏi và 4 phương án về thuật ngữ tiếng Anh gốc chuẩn của giáo trình Coursera rồi chọn chữ cái đúng nhất! Nếu đề có ghi [CẤM CHỌN...] hoặc [GỢI Ý CHÍNH THỨC TỪ COURSERA...], bắt buộc tuân thủ tuyệt đối.
+3. Câu (CHỌN NHIỀU ĐÁP ÁN): "dap_an" chỉ gồm các chữ cái in hoa nối bằng dấu phẩy (VD: "A,B,C"). Với câu Self assessment hỏi các bước/phần hữu ích, chọn đầy đủ các ý hợp lý.
+4. Câu (ĐIỀN CÂU TRẢ LỜI NGẮN / VĂN BẢN) hoặc (ĐIỀN VĂN BẢN TỰ LUẬN): "dap_an" là bài làm hoàn chỉnh đáp ứng ĐẦY ĐỦ TẤT CẢ các ý đề bài yêu cầu (phân tách đoạn bằng "\\n\\n"). Viết đúng ngôn ngữ câu hỏi, KHÔNG thêm lời dẫn thừa.
+5. Câu (ĐIỀN TRUY VẤN SQL / ĐOẠN CODE TRỰC TIẾP): chỉ áp dụng cho câu KHÔNG có A/B/C/D; "dap_an" chứa câu lệnh SQL/code thuần túy (KHÔNG bọc markdown \`\`\`).
+6. CHỈ trả về JSON Array thuần túy:
+[{"cau":1,"dap_an":"B"},{"cau":2,"dap_an":"A,C"}]
 
 ĐỀ BÀI:
 ${compiledPromptText}`;
@@ -1336,9 +1698,9 @@ function resolveSelectedLettersFromAiAnswer(questionObj, aiAns) {
     }
   }
 
-  // 3. Trường hợp AI trả về trực tiếp nội dung câu lệnh SQL / văn bản của phương án thay vì chữ cái A/B/C/D!
+  // 3. Trường hợp AI trả về trực tiếp từ điền vào chỗ trống / câu lệnh SQL / văn bản phương án thay vì chữ cái A/B/C/D!
   const normAns = normalizeComparableSqlOrText(raw);
-  if (normAns.length >= 2) {
+  if (normAns.length >= 1) {
     const exactMatches = optionsList
       .filter((opt) => normalizeComparableSqlOrText(opt.text) === normAns)
       .map((opt) => opt.letter);
@@ -1447,10 +1809,10 @@ function forceMouseClick(element, desiredCheckedState = true) {
     element.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
-  if (
-    (element.type === "checkbox" || element.type === "radio") &&
-    typeof element.click === "function"
-  ) {
+  const isToggleInput =
+    element.type === "checkbox" || element.type === "radio";
+
+  if (isToggleInput && typeof element.click === "function") {
     const before = Boolean(element.checked);
     if (before !== desiredCheckedState) {
       element.click();
@@ -1460,7 +1822,21 @@ function forceMouseClick(element, desiredCheckedState = true) {
     }
   }
 
-  if (element.type === "checkbox" || element.type === "radio") {
+  if (!isToggleInput && typeof element.click === "function") {
+    ["pointerdown", "mousedown", "pointerup", "mouseup"].forEach((type) => {
+      element.dispatchEvent(
+        new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          view: window,
+        }),
+      );
+    });
+    element.click();
+    return;
+  }
+
+  if (isToggleInput) {
     element.checked = desiredCheckedState;
   }
 
@@ -1871,14 +2247,26 @@ async function autoAgreeAndSubmit(dialogWaitMs = 1500) {
 
   await new Promise((r) => setTimeout(r, 100));
 
-  const mainSubmitBtn = await waitForElement(
+  let mainSubmitBtn = await waitForElement(
     [
       'button[data-testid="submit-button"]',
+      'button[data-e2e="submit-button"]',
       'button[aria-label="Gửi"]',
       'button[aria-label="Submit"]',
     ],
     800,
   );
+
+  if (!mainSubmitBtn) {
+    mainSubmitBtn =
+      Array.from(document.querySelectorAll('button, [role="button"]')).find(
+        (b) =>
+          !b.closest?.("header, [role='dialog']") &&
+          /^(gửi|nộp bài|submit|submit quiz|kiểm tra|check)$/i.test(
+            normalizeViText(b.innerText || b.textContent || ""),
+          ),
+      ) || null;
+  }
 
   if (!mainSubmitBtn) {
     return "⚠️ Đã điền đáp án (không thấy nút Gửi).";

@@ -364,7 +364,10 @@ document.addEventListener("DOMContentLoaded", async () => {
       return;
     }
 
-    setStatus("🔍 Đang quét các bài Module Challenge...", "loading");
+    setStatus(
+      "🔍 Đang quét Module Challenge & Bài tập Thực hành...",
+      "loading",
+    );
 
     chrome.tabs.sendMessage(
       tab.id,
