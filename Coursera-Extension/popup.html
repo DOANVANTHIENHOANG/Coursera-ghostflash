@@ -364,7 +364,7 @@
       }
 
       .batch-btn {
-        height: 38px;
+        height: 36px;
         background: var(--bg-card);
         color: var(--brand-primary);
         border: 1.5px solid var(--brand-primary);
@@ -375,6 +375,19 @@
       .batch-btn:hover {
         background: var(--bg-subtle);
         filter: none;
+      }
+
+      .practice-btn {
+        height: 36px;
+        background: var(--emerald-bg);
+        color: var(--emerald-text);
+        border: 1.5px solid var(--emerald-border);
+        box-shadow: none;
+        font-size: 12px;
+      }
+
+      .practice-btn:hover {
+        filter: brightness(0.97);
       }
 
       /* 4. Hộp thông báo trạng thái (Status Callout) */
@@ -470,7 +483,7 @@
           <span class="brand-subtitle">Auto Quiz &amp; Module Runner</span>
         </div>
       </div>
-      <span class="version-badge">v1.7</span>
+      <span class="version-badge">v1.8</span>
     </header>
 
     <main>
@@ -586,7 +599,29 @@
             <rect x="14" y="14" width="7" height="7" rx="1" />
             <rect x="3" y="14" width="7" height="7" rx="1" />
           </svg>
-          <span>Mở toàn bộ Module &amp; Thực hành</span>
+          <span>Mở toàn bộ Module Challenge</span>
+        </button>
+
+        <button
+          type="button"
+          id="batchPracticeBtn"
+          class="solve-btn practice-btn"
+        >
+          <svg
+            aria-hidden="true"
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M9 11l3 3L22 4" />
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+          </svg>
+          <span>Tìm &amp; mở Bài tập Thực hành</span>
         </button>
       </div>
 

@@ -8,6 +8,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const saveKeyBtn = document.getElementById("saveKeyBtn");
   const solveBtn = document.getElementById("solveBtn");
   const batchModuleBtn = document.getElementById("batchModuleBtn");
+  const batchPracticeBtn = document.getElementById("batchPracticeBtn");
   const status = document.getElementById("status");
 
   let lastSavedKey = "";
@@ -347,7 +348,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   });
 
-  batchModuleBtn.addEventListener("click", async () => {
+  async function runBatchScanAction(actionName, loadingText) {
     const typedKey = cleanKeyInput(apiKeyInput.value, lastSavedKey);
     if (typedKey && typedKey !== lastSavedKey) {
       const ok = await verifyAndSaveCurrentKey();
@@ -364,55 +365,64 @@ document.addEventListener("DOMContentLoaded", async () => {
       return;
     }
 
-    setStatus(
-      "🔍 Đang quét Module Challenge & Bài tập Thực hành...",
-      "loading",
-    );
+    setStatus(loadingText, "loading");
 
-    chrome.tabs.sendMessage(
-      tab.id,
-      { action: "SCAN_AND_OPEN_MODULE_ASSIGNMENTS" },
-      async (res) => {
-        const updateBatchMsg = (r) => {
-          const msg = r?.status || "✅ Đã tìm thấy!";
-          setStatus(
-            msg,
-            msg.startsWith("🚀") || msg.startsWith("🎉") || msg.startsWith("✅")
-              ? "success"
-              : "neutral",
+    const updateBatchMsg = (r) => {
+      const msg = r?.status || "✅ Đã tìm thấy!";
+      setStatus(
+        msg,
+        msg.startsWith("🚀") || msg.startsWith("🎉") || msg.startsWith("✅")
+          ? "success"
+          : "neutral",
+      );
+    };
+
+    chrome.tabs.sendMessage(tab.id, { action: actionName }, async (res) => {
+      if (chrome.runtime.lastError || !res) {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            files: ["content.js"],
+          });
+          chrome.tabs.sendMessage(
+            tab.id,
+            { action: actionName },
+            (retryRes) => {
+              if (chrome.runtime.lastError) {
+                setStatus(
+                  "❌ Hãy F5 (tải lại) trang Coursera rồi bấm lại!",
+                  "error",
+                );
+              } else {
+                updateBatchMsg(retryRes);
+              }
+            },
           );
-        };
-
-        if (chrome.runtime.lastError) {
-          try {
-            await chrome.scripting.executeScript({
-              target: { tabId: tab.id },
-              files: ["content.js"],
-            });
-            chrome.tabs.sendMessage(
-              tab.id,
-              { action: "SCAN_AND_OPEN_MODULE_ASSIGNMENTS" },
-              (retryRes) => {
-                if (chrome.runtime.lastError) {
-                  setStatus(
-                    "❌ Hãy F5 (tải lại) trang Coursera rồi bấm lại!",
-                    "error",
-                  );
-                } else {
-                  updateBatchMsg(retryRes);
-                }
-              },
-            );
-          } catch (_) {
-            setStatus(
-              "❌ Hãy F5 (tải lại) trang Coursera rồi bấm lại!",
-              "error",
-            );
-          }
-        } else {
-          updateBatchMsg(res);
+        } catch (_) {
+          setStatus(
+            "❌ Hãy F5 (tải lại) trang Coursera rồi bấm lại!",
+            "error",
+          );
         }
-      },
+      } else {
+        updateBatchMsg(res);
+      }
+    });
+  }
+
+  batchModuleBtn.addEventListener("click", async () => {
+    await runBatchScanAction(
+      "SCAN_AND_OPEN_MODULE_ASSIGNMENTS",
+      "🔍 Đang quét các bài Module Challenge...",
     );
   });
+
+  if (batchPracticeBtn) {
+    batchPracticeBtn.addEventListener("click", async () => {
+      await runBatchScanAction(
+        "SCAN_AND_OPEN_PRACTICE_ASSIGNMENTS",
+        "🔍 Đang tìm kiếm các Bài tập Thực hành...",
+      );
+    });
+  }
 });

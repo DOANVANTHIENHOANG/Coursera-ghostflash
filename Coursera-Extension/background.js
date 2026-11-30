@@ -58,9 +58,42 @@ const EXCLUDED_MODEL_PATTERNS = [
 ];
 
 const MODEL_CACHE_TTL_MS = 60 * 60 * 1000;
+const MIN_AI_REQUEST_GAP_MS = 1300;
+
+let aiGenerationQueue = Promise.resolve();
+let lastAiRequestDoneAt = 0;
+
+/**
+ * Xếp hàng tuần tự các yêu cầu giải bài khi mở nhiều tab cùng lúc để chống lỗi 429 Too Many Requests!
+ */
+function enqueueSerialAiGeneration(taskFn) {
+  const runNext = async () => {
+    const elapsed = Date.now() - lastAiRequestDoneAt;
+    if (lastAiRequestDoneAt > 0 && elapsed < MIN_AI_REQUEST_GAP_MS) {
+      await new Promise((r) =>
+        setTimeout(r, MIN_AI_REQUEST_GAP_MS - elapsed),
+      );
+    }
+    try {
+      return await taskFn();
+    } catch (err) {
+      if (!err?.fatal && /429|Quota|Rate Limit/i.test(err?.message || "")) {
+        await new Promise((r) => setTimeout(r, 3500));
+        return await taskFn();
+      }
+      throw err;
+    } finally {
+      lastAiRequestDoneAt = Date.now();
+    }
+  };
+
+  const resultPromise = aiGenerationQueue.then(runNext, runNext);
+  aiGenerationQueue = resultPromise.catch(() => {});
+  return resultPromise;
+}
 
 chrome.runtime.onInstalled.addListener(() => {
-  console.log("Coursera Solver Service Worker v1.7 Ready");
+  console.log("Coursera Solver Service Worker v1.8 Ready");
 });
 
 /**
@@ -129,10 +162,12 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
       if (request.action === "GEMINI_GENERATE") {
         const sanitizedKey = sanitizeApiKey(request.apiKey);
-        const result = await generateWithAI(
-          request.prompt,
-          sanitizedKey,
-          request.preferredModel,
+        const result = await enqueueSerialAiGeneration(() =>
+          generateWithAI(
+            request.prompt,
+            sanitizedKey,
+            request.preferredModel,
+          ),
         );
         sendResponse({
           ok: true,
@@ -976,7 +1011,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 async function openTabsSequentially(urls) {
   for (let idx = 0; idx < urls.length; idx++) {
     if (idx > 0) {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await new Promise((resolve) => setTimeout(resolve, 2200));
     }
     await chrome.tabs.create({ url: urls[idx], active: false });
   }

@@ -37,23 +37,32 @@ var activeSolvePromise = globalThis.activeSolvePromise || null;
 var autoRunCancelled = Boolean(globalThis.autoRunCancelled);
 var lastSubmittedUrl = globalThis.lastSubmittedUrl || "";
 
+globalThis.__courseraRuntimeActionRouter = async (request) => {
+  if (request.action === "FORCE_SOLVE") {
+    autoRunCancelled = true; // Hủy lịch chờ Auto-Runner nếu người dùng chủ động bấm Giải bài
+    return { status: await runCourseraBatchSolveExclusive() };
+  }
+
+  if (request.action === "SCAN_AND_OPEN_MODULE_ASSIGNMENTS") {
+    return { status: await scanAndOpenAllModuleChallenges() };
+  }
+
+  if (request.action === "SCAN_AND_OPEN_PRACTICE_ASSIGNMENTS") {
+    return { status: await scanAndOpenAllPracticeAssignments() };
+  }
+
+  return null;
+};
+
 if (!globalThis.__courseraGhostFlashListenerRegistered) {
   globalThis.__courseraGhostFlashListenerRegistered = true;
 
   chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     (async () => {
       try {
-        if (request.action === "FORCE_SOLVE") {
-          autoRunCancelled = true; // Hủy lịch chờ Auto-Runner nếu người dùng chủ động bấm Giải bài
-          const resText = await runCourseraBatchSolveExclusive();
-          sendResponse({ status: resText });
-          return;
-        }
-
-        if (request.action === "SCAN_AND_OPEN_MODULE_ASSIGNMENTS") {
-          const msg = await scanAndOpenAllModuleChallenges();
-          sendResponse({ status: msg });
-          return;
+        const routed = await globalThis.__courseraRuntimeActionRouter(request);
+        if (routed) {
+          sendResponse(routed);
         }
       } catch (err) {
         const hasPrefix = /^(❌|🚫|⏳|🌐)/.test(err.message || "");
@@ -136,7 +145,7 @@ function resolveAssignmentItemRow(link, allLessonLinks) {
   return best;
 }
 
-async function scanAndOpenAllModuleChallenges() {
+async function scanAndOpenAssignmentsByMode(mode = "challenge") {
   await expandAllModules();
 
   const assignmentLinks = Array.from(
@@ -158,14 +167,12 @@ async function scanAndOpenAllModuleChallenges() {
       : assignmentLinks;
 
   const urlsToOpen = [];
-  let challengeCount = 0;
-  let practiceCount = 0;
 
   assignmentLinks.forEach((link) => {
     const rawHref = link.getAttribute("href") || "";
     if (!rawHref) return;
 
-    // Chuẩn hóa URL cơ sở (bỏ đuôi /attempt hoặc query rác để tránh mở trùng 2 link của cùng 1 bài)
+    // Chuẩn hóa URL cơ sở (bỏ đuôi /attempt để tránh mở trùng 2 link của cùng 1 bài)
     const fullUrl = rawHref.startsWith("http")
       ? rawHref
       : `https://www.coursera.org${rawHref}`;
@@ -174,7 +181,9 @@ async function scanAndOpenAllModuleChallenges() {
     const itemRow = resolveAssignmentItemRow(link, scopeLinks);
     const hrefNorm = normalizeViText(rawHref);
     const ariaNorm = normalizeViText(link.getAttribute("aria-label") || "");
-    const linkTextNorm = normalizeViText(link.innerText || link.textContent || "");
+    const linkTextNorm = normalizeViText(
+      link.innerText || link.textContent || "",
+    );
     const rowTextNorm = normalizeViText(
       itemRow.innerText || itemRow.textContent || "",
     );
@@ -193,7 +202,12 @@ async function scanAndOpenAllModuleChallenges() {
       combinedMeta.includes("kiểm tra kiến thức của bạn") ||
       combinedMeta.includes("test your knowledge");
 
-    if (isModuleChallenge || isPracticeAssignment) {
+    const matchesRequestedMode =
+      mode === "practice"
+        ? isPracticeAssignment && !isModuleChallenge
+        : isModuleChallenge;
+
+    if (matchesRequestedMode) {
       const hasSuccessIcon =
         link.querySelector?.(
           '[data-testid="learn-item-success-icon"], [data-testid*="completed-icon"], svg[aria-label*="Completed"], svg[aria-label*="Đã hoàn thành"]',
@@ -214,17 +228,14 @@ async function scanAndOpenAllModuleChallenges() {
 
       if (!isCompleted && !urlsToOpen.includes(canonicalUrl)) {
         urlsToOpen.push(canonicalUrl);
-        if (isModuleChallenge) {
-          challengeCount++;
-        } else {
-          practiceCount++;
-        }
       }
     }
   });
 
   if (urlsToOpen.length === 0) {
-    return "🎉 Tất cả Module Challenge & Bài tập Thực hành đều đã hoàn thành!";
+    return mode === "practice"
+      ? "🎉 Tất cả Bài tập Thực hành trong khóa học này đã hoàn thành!"
+      : "🎉 Tất cả bài Module Challenge trong khóa học này đã hoàn thành!";
   }
 
   await chrome.runtime.sendMessage({
@@ -232,13 +243,17 @@ async function scanAndOpenAllModuleChallenges() {
     urls: urlsToOpen,
   });
 
-  const detailParts = [];
-  if (challengeCount > 0) detailParts.push(`${challengeCount} Challenge`);
-  if (practiceCount > 0) detailParts.push(`${practiceCount} Bài tập Thực hành`);
-  const detailSuffix =
-    detailParts.length > 0 ? ` (${detailParts.join(" + ")})` : "";
+  return mode === "practice"
+    ? `🚀 Đã tìm thấy và mở ${urlsToOpen.length} Bài tập Thực hành!`
+    : `🚀 Đã tìm thấy và mở ${urlsToOpen.length} bài Module Challenge!`;
+}
 
-  return `🚀 Đã tìm thấy và mở ${urlsToOpen.length} bài${detailSuffix}!`;
+async function scanAndOpenAllModuleChallenges() {
+  return scanAndOpenAssignmentsByMode("challenge");
+}
+
+async function scanAndOpenAllPracticeAssignments() {
+  return scanAndOpenAssignmentsByMode("practice");
 }
 
 /**
