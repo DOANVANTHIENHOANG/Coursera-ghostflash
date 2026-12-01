@@ -20,6 +20,12 @@
         --emerald-text: #0f5132;
         --emerald-bg: #ecfdf5;
         --emerald-border: #15803d;
+        --lecture-text: #4c1d95;
+        --lecture-bg: #f5f3ff;
+        --lecture-border: #7c3aed;
+        --reading-text: #155e75;
+        --reading-bg: #ecfeff;
+        --reading-border: #0891b2;
         --danger-text: #991b1b;
         --danger-bg: #fef2f2;
         --danger-border: #dc2626;
@@ -51,6 +57,12 @@
           --emerald-text: #86efac;
           --emerald-bg: #052e16;
           --emerald-border: #22c55e;
+          --lecture-text: #ddd6fe;
+          --lecture-bg: #2e1065;
+          --lecture-border: #8b5cf6;
+          --reading-text: #a5f3fc;
+          --reading-bg: #083344;
+          --reading-border: #06b6d4;
           --danger-text: #fca5a5;
           --danger-bg: #450a0a;
           --danger-border: #ef4444;
@@ -390,6 +402,71 @@
         filter: brightness(0.97);
       }
 
+      /* Hàng đôi gọn đẹp cho Lecture (Video) & Reading Material */
+      .quick-complete-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 7px;
+      }
+
+      .quick-btn {
+        min-inline-size: 0;
+        width: 100%;
+        height: 36px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        padding: 0 8px;
+        border-radius: 9px;
+        cursor: pointer;
+        font: inherit;
+        font-size: 11.5px;
+        font-weight: 700;
+        white-space: nowrap;
+        transition:
+          transform 0.1s ease,
+          filter 0.15s ease,
+          opacity 0.15s ease;
+      }
+
+      .quick-btn svg {
+        display: block;
+        flex-shrink: 0;
+      }
+
+      .quick-btn span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .quick-btn:hover {
+        filter: brightness(0.96);
+      }
+
+      .quick-btn:active {
+        transform: translateY(1px);
+      }
+
+      .quick-btn:disabled,
+      .solve-btn:disabled {
+        opacity: 0.6;
+        cursor: wait;
+        transform: none;
+      }
+
+      .lecture-btn {
+        background: var(--lecture-bg);
+        color: var(--lecture-text);
+        border: 1.5px solid var(--lecture-border);
+      }
+
+      .reading-btn {
+        background: var(--reading-bg);
+        color: var(--reading-text);
+        border: 1.5px solid var(--reading-border);
+      }
+
       /* 4. Hộp thông báo trạng thái (Status Callout) */
       #status {
         --status-border: var(--border-subtle);
@@ -453,6 +530,7 @@
         .app-header,
         .config-card,
         .solve-btn,
+        .quick-btn,
         .save-btn,
         #status,
         .author-pill {
@@ -480,10 +558,10 @@
         </span>
         <div class="brand-text">
           <h1 id="popupTitle">Coursera AI Solver</h1>
-          <span class="brand-subtitle">Auto Quiz &amp; Module Runner</span>
+          <span class="brand-subtitle">Auto Quiz, Video &amp; Reading</span>
         </div>
       </div>
-      <span class="version-badge">v1.8</span>
+      <span class="version-badge">v1.9</span>
     </header>
 
     <main>
@@ -623,6 +701,58 @@
           </svg>
           <span>Tìm &amp; mở Bài tập Thực hành</span>
         </button>
+
+        <div
+          class="quick-complete-grid"
+          role="group"
+          aria-label="Hoàn thành nhanh học liệu"
+        >
+          <button
+            type="button"
+            id="completeLectureBtn"
+            class="quick-btn lecture-btn"
+            title="Hoàn thành nhanh toàn bộ bài giảng Video trong khóa học"
+          >
+            <svg
+              aria-hidden="true"
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none" />
+            </svg>
+            <span>Lecture (Video)</span>
+          </button>
+
+          <button
+            type="button"
+            id="completeReadingBtn"
+            class="quick-btn reading-btn"
+            title="Hoàn thành nhanh toàn bộ tài liệu Reading trong khóa học"
+          >
+            <svg
+              aria-hidden="true"
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+              <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+            </svg>
+            <span>Reading Material</span>
+          </button>
+        </div>
       </div>
 
       <div id="status" role="status" aria-live="polite">

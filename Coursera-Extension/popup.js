@@ -9,6 +9,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   const solveBtn = document.getElementById("solveBtn");
   const batchModuleBtn = document.getElementById("batchModuleBtn");
   const batchPracticeBtn = document.getElementById("batchPracticeBtn");
+  const completeLectureBtn = document.getElementById("completeLectureBtn");
+  const completeReadingBtn = document.getElementById("completeReadingBtn");
   const status = document.getElementById("status");
 
   let lastSavedKey = "";
@@ -422,6 +424,98 @@ document.addEventListener("DOMContentLoaded", async () => {
       await runBatchScanAction(
         "SCAN_AND_OPEN_PRACTICE_ASSIGNMENTS",
         "🔍 Đang tìm kiếm các Bài tập Thực hành...",
+      );
+    });
+  }
+
+  function setQuickButtonsDisabled(disabled) {
+    if (completeLectureBtn) completeLectureBtn.disabled = disabled;
+    if (completeReadingBtn) completeReadingBtn.disabled = disabled;
+  }
+
+  async function runQuickCompleteAction(actionName, loadingText) {
+    const [tab] = await chrome.tabs.query({
+      active: true,
+      currentWindow: true,
+    });
+
+    if (!tab?.id) {
+      setStatus("❌ Không tìm thấy tab hiện tại!", "error");
+      return;
+    }
+
+    if (tab.url && !tab.url.includes("coursera.org")) {
+      setStatus(
+        "⚠️ Hãy mở trang khóa học Coursera trước khi dùng tính năng này!",
+        "error",
+      );
+      return;
+    }
+
+    setQuickButtonsDisabled(true);
+    setStatus(loadingText, "loading");
+
+    const applyQuickStatus = (res) => {
+      setQuickButtonsDisabled(false);
+      const msg = res?.status || "✅ Đã xử lý hoàn tất!";
+      if (msg.startsWith("✅") || msg.startsWith("🎉") || msg.startsWith("🚀")) {
+        setStatus(msg, "success");
+      } else if (msg.startsWith("❌") || msg.startsWith("⚠️")) {
+        setStatus(msg, "error");
+      } else {
+        setStatus(msg, "neutral");
+      }
+    };
+
+    chrome.tabs.sendMessage(tab.id, { action: actionName }, async (res) => {
+      if (chrome.runtime.lastError || !res) {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            files: ["content.js"],
+          });
+          chrome.tabs.sendMessage(
+            tab.id,
+            { action: actionName },
+            (retryRes) => {
+              if (chrome.runtime.lastError || !retryRes) {
+                setQuickButtonsDisabled(false);
+                setStatus(
+                  "❌ Hãy F5 (tải lại) trang Coursera rồi bấm lại!",
+                  "error",
+                );
+              } else {
+                applyQuickStatus(retryRes);
+              }
+            },
+          );
+        } catch (_) {
+          setQuickButtonsDisabled(false);
+          setStatus(
+            "❌ Hãy F5 (tải lại) trang Coursera rồi bấm lại!",
+            "error",
+          );
+        }
+      } else {
+        applyQuickStatus(res);
+      }
+    });
+  }
+
+  if (completeLectureBtn) {
+    completeLectureBtn.addEventListener("click", async () => {
+      await runQuickCompleteAction(
+        "COMPLETE_ALL_LECTURES",
+        "🎬 Đang hoàn thành toàn bộ Lecture (Video) trong khóa học...",
+      );
+    });
+  }
+
+  if (completeReadingBtn) {
+    completeReadingBtn.addEventListener("click", async () => {
+      await runQuickCompleteAction(
+        "COMPLETE_ALL_READINGS",
+        "📖 Đang hoàn thành toàn bộ Reading Material trong khóa học...",
       );
     });
   }

@@ -34,6 +34,8 @@ var CODE_BLOCK_SELECTOR = [
 
 // Khóa đồng bộ chống xung đột (ngăn Auto-Runner và nút Giải Bài bấm tay chạy đè lên nhau gây nộp trùng 2 lần!)
 var activeSolvePromise = globalThis.activeSolvePromise || null;
+var activeMaterialCompletePromise =
+  globalThis.activeMaterialCompletePromise || null;
 var autoRunCancelled = Boolean(globalThis.autoRunCancelled);
 var lastSubmittedUrl = globalThis.lastSubmittedUrl || "";
 
@@ -49,6 +51,14 @@ globalThis.__courseraRuntimeActionRouter = async (request) => {
 
   if (request.action === "SCAN_AND_OPEN_PRACTICE_ASSIGNMENTS") {
     return { status: await scanAndOpenAllPracticeAssignments() };
+  }
+
+  if (request.action === "COMPLETE_ALL_LECTURES") {
+    return { status: await completeCourseMaterialsExclusive("lecture") };
+  }
+
+  if (request.action === "COMPLETE_ALL_READINGS") {
+    return { status: await completeCourseMaterialsExclusive("supplement") };
   }
 
   return null;
@@ -254,6 +264,298 @@ async function scanAndOpenAllModuleChallenges() {
 
 async function scanAndOpenAllPracticeAssignments() {
   return scanAndOpenAssignmentsByMode("practice");
+}
+
+function getCourseraCsrfToken() {
+  const rawCookie = String(document.cookie || "");
+  const match = rawCookie.match(/(?:^|;\s*)CSRF3-Token=([^;]+)/);
+  return match ? decodeURIComponent(match[1].trim()) : "";
+}
+
+async function courseraApiFetch(url, options = {}, timeoutMs = 12000) {
+  const controller =
+    typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => controller.abort(), timeoutMs)
+    : null;
+
+  const csrfToken = getCourseraCsrfToken();
+  const mergedHeaders = {
+    ...(csrfToken ? { "X-CSRF3-Token": csrfToken } : {}),
+    ...(options.headers || {}),
+  };
+
+  try {
+    return await fetch(url, {
+      credentials: "include",
+      ...options,
+      headers: mergedHeaders,
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function extractCurrentCourseSlug() {
+  const fromPath = String(window.location?.pathname || "").match(
+    /\/learn\/([^/?#]+)/i,
+  )?.[1];
+  if (fromPath) {
+    try {
+      return decodeURIComponent(fromPath);
+    } catch (_) {
+      return fromPath;
+    }
+  }
+
+  const fallbackLink = document.querySelector?.('a[href*="/learn/"]');
+  const rawHref = fallbackLink?.getAttribute?.("href") || "";
+  const fromLink = rawHref.match(/\/learn\/([^/?#]+)/i)?.[1];
+  if (fromLink) {
+    try {
+      return decodeURIComponent(fromLink);
+    } catch (_) {
+      return fromLink;
+    }
+  }
+
+  return "";
+}
+
+function normalizeUserIdValue(val) {
+  if (val === null || val === undefined) return null;
+  const str = String(val).trim();
+  if (!str || str === "undefined" || str === "null") return null;
+  if (/^\d+$/.test(str)) {
+    const asNum = Number(str);
+    if (Number.isSafeInteger(asNum) && asNum > 0) return asNum;
+  }
+  return str;
+}
+
+async function resolveCourseraUserId() {
+  // 1. Nguồn chuẩn xác nhất từ API phiên đăng nhập của Coursera
+  const apiEndpoints = [
+    "https://www.coursera.org/api/adminUserPermissions.v1?q=my",
+    "https://www.coursera.org/api/externalBasicProfiles.v1?q=me",
+  ];
+
+  for (const endpoint of apiEndpoints) {
+    try {
+      const res = await courseraApiFetch(endpoint, { method: "GET" }, 8000);
+      if (res?.ok) {
+        const data = await res.json();
+        const firstElem = data?.elements?.[0];
+        const candidate = normalizeUserIdValue(
+          firstElem?.userId ?? firstElem?.id,
+        );
+        if (candidate !== null) return candidate;
+      }
+    } catch (_) {}
+  }
+
+  // 2. Dự phòng từ localStorage của trang Coursera
+  try {
+    const directUserRaw = window.localStorage?.getItem?.("user");
+    if (directUserRaw) {
+      const parsedUser = JSON.parse(directUserRaw);
+      const fromDirect = normalizeUserIdValue(
+        parsedUser?.id ?? parsedUser?.userId,
+      );
+      if (fromDirect !== null) return fromDirect;
+    }
+
+    const lsLen = Number(window.localStorage?.length || 0);
+    for (let i = 0; i < lsLen; i++) {
+      const key = window.localStorage.key(i) || "";
+      const keyPrefixMatch = key.match(/^(\d{4,})\.userPreferences$/);
+      if (keyPrefixMatch) {
+        const fromKey = normalizeUserIdValue(keyPrefixMatch[1]);
+        if (fromKey !== null) return fromKey;
+      }
+    }
+  } catch (_) {}
+
+  // 3. Dự phòng đọc biến toàn cục window.coursera trong MAIN World
+  if (chrome?.runtime?.sendMessage) {
+    try {
+      const mainRes = await chrome.runtime.sendMessage({
+        action: "GET_COURSERA_USER_MAIN_WORLD",
+      });
+      const fromMain = normalizeUserIdValue(mainRes?.userId);
+      if (fromMain !== null) return fromMain;
+    } catch (_) {}
+  }
+
+  return null;
+}
+
+async function fetchCourseMaterialsData(courseSlug) {
+  const url =
+    `https://www.coursera.org/api/onDemandCourseMaterials.v2/?q=slug&slug=${encodeURIComponent(courseSlug)}` +
+    `&includes=modules,lessons,items,tracks,gradingParameters` +
+    `&fields=moduleIds,onDemandCourseMaterialModules.v1(name,slug,lessonIds,itemIds),onDemandCourseMaterialLessons.v1(name,slug,moduleId,itemIds),onDemandCourseMaterialItems.v2(name,slug,moduleId,lessonId,contentSummary,timeCommitment,isLocked)` +
+    `&showLockedItems=true`;
+
+  const res = await courseraApiFetch(url, { method: "GET" }, 15000);
+  if (!res?.ok) {
+    throw new Error(
+      `❌ Không tải được danh sách học liệu Coursera (HTTP ${res?.status || "ERR"}).`,
+    );
+  }
+
+  const data = await res.json();
+  const courseId =
+    data?.elements?.[0]?.id ||
+    data?.linked?.["onDemandGradingParameters.v1"]?.[0]?.id ||
+    "";
+  const rawItems = Array.isArray(
+    data?.linked?.["onDemandCourseMaterialItems.v2"],
+  )
+    ? data.linked["onDemandCourseMaterialItems.v2"]
+    : [];
+
+  return { courseId, items: rawItems };
+}
+
+async function completeSingleCourseMaterialItem({
+  targetType,
+  userId,
+  courseSlug,
+  courseId,
+  itemId,
+}) {
+  const postOnce = async () => {
+    if (targetType === "lecture") {
+      const lectureUrl = `https://www.coursera.org/api/opencourse.v1/user/${encodeURIComponent(String(userId))}/course/${encodeURIComponent(courseSlug)}/item/${encodeURIComponent(itemId)}/lecture/videoEvents/ended?autoEnroll=false`;
+      return courseraApiFetch(
+        lectureUrl,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ contentRequestBody: {} }),
+        },
+        10000,
+      );
+    }
+
+    return courseraApiFetch(
+      "https://www.coursera.org/api/onDemandSupplementCompletions.v1",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId:
+            typeof userId === "number"
+              ? userId
+              : /^\d+$/.test(String(userId))
+                ? Number(userId)
+                : userId,
+          courseId,
+          itemId,
+        }),
+      },
+      10000,
+    );
+  };
+
+  let res = await postOnce();
+  if (res && (res.status === 429 || res.status >= 500)) {
+    await new Promise((r) => setTimeout(r, 600));
+    res = await postOnce();
+  }
+  return Boolean(res?.ok || res?.status === 204);
+}
+
+function completeCourseMaterialsExclusive(targetType) {
+  if (activeMaterialCompletePromise) {
+    return activeMaterialCompletePromise;
+  }
+  activeMaterialCompletePromise = completeCourseMaterialsByType(
+    targetType,
+  ).finally(() => {
+    activeMaterialCompletePromise = null;
+  });
+  return activeMaterialCompletePromise;
+}
+
+async function completeCourseMaterialsByType(targetType) {
+  const label =
+    targetType === "lecture" ? "Lecture (Video)" : "Reading Material";
+  const courseSlug = extractCurrentCourseSlug();
+
+  if (!courseSlug) {
+    return "⚠️ Hãy mở vào bên trong một khóa học Coursera (/learn/...) trước khi bấm!";
+  }
+
+  const [userId, materials] = await Promise.all([
+    resolveCourseraUserId(),
+    fetchCourseMaterialsData(courseSlug),
+  ]);
+
+  if (userId === null) {
+    return "❌ Không xác định được tài khoản Coursera! Hãy kiểm tra đăng nhập rồi thử lại.";
+  }
+
+  if (targetType === "supplement" && !materials.courseId) {
+    return "❌ Không tìm thấy mã khóa học (courseId) để hoàn thành Reading Material!";
+  }
+
+  const seenIds = new Set();
+  const targetItems = materials.items.filter((item) => {
+    const id = String(item?.id || "").trim();
+    if (!id || seenIds.has(id)) return false;
+    if (item?.contentSummary?.typeName !== targetType) return false;
+    seenIds.add(id);
+    return true;
+  });
+
+  if (targetItems.length === 0) {
+    return `ℹ️ Khóa học này không có mục ${label} nào!`;
+  }
+
+  // Thực thi theo lô 6 request song song để vừa hoàn tất cực nhanh (~1s) vừa tránh lỗi 429 Rate Limit
+  const BATCH_CONCURRENCY = 6;
+  let completedCount = 0;
+
+  for (let idx = 0; idx < targetItems.length; idx += BATCH_CONCURRENCY) {
+    const chunk = targetItems.slice(idx, idx + BATCH_CONCURRENCY);
+    const results = await Promise.all(
+      chunk.map((item) =>
+        completeSingleCourseMaterialItem({
+          targetType,
+          userId,
+          courseSlug,
+          courseId: materials.courseId,
+          itemId: item.id,
+        }).catch(() => false),
+      ),
+    );
+    completedCount += results.filter(Boolean).length;
+
+    if (idx + BATCH_CONCURRENCY < targetItems.length) {
+      await new Promise((r) => setTimeout(r, 60));
+    }
+  }
+
+  if (completedCount === 0) {
+    return `❌ Không thể đánh dấu hoàn thành ${label} (có thể khóa học bị khóa hoặc chưa ghi danh).`;
+  }
+
+  // Tự động làm mới trang nhẹ nhàng để hiện tích xanh nếu người dùng KHÔNG đang làm dở bài Quiz
+  if (
+    findQuestionBlocks().length === 0 &&
+    typeof window.location?.reload === "function"
+  ) {
+    setTimeout(() => {
+      try {
+        window.location.reload();
+      } catch (_) {}
+    }, 650);
+  }
+
+  return `✅ Đã hoàn thành ${completedCount}/${targetItems.length} bài ${label}!`;
 }
 
 /**

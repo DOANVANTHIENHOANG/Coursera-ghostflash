@@ -93,7 +93,7 @@ function enqueueSerialAiGeneration(taskFn) {
 }
 
 chrome.runtime.onInstalled.addListener(() => {
-  console.log("Coursera Solver Service Worker v1.8 Ready");
+  console.log("Coursera Solver Service Worker v1.9 Ready");
 });
 
 /**
@@ -175,6 +175,30 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
           modelUsed: result.modelUsed,
           provider: result.provider,
         });
+        return;
+      }
+
+      if (
+        request.action === "GET_COURSERA_USER_MAIN_WORLD" &&
+        sender?.tab?.id
+      ) {
+        const execResults = await chrome.scripting.executeScript({
+          target: { tabId: sender.tab.id },
+          world: "MAIN",
+          func: () => {
+            try {
+              const directId =
+                window.coursera?.user?.id ??
+                window.coursera?.userId ??
+                window.__COURSERA_USER__?.id ??
+                null;
+              return { ok: Boolean(directId), userId: directId };
+            } catch (_) {
+              return { ok: false, userId: null };
+            }
+          },
+        });
+        sendResponse(execResults?.[0]?.result || { ok: false, userId: null });
         return;
       }
 
