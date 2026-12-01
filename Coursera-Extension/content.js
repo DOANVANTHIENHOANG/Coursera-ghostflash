@@ -101,6 +101,8 @@ var COURSE_QUIZ_LINK_SELECTOR = [
   'a[href*="/assignment-submission/"]',
   'a[href*="/quiz/"]',
   'a[href*="/exam/"]',
+  'a[href*="/peer/"]',
+  'a[href*="/assessments/"]',
 ].join(", ");
 
 async function expandAllModules() {
@@ -110,6 +112,7 @@ async function expandAllModules() {
         'button.cds-AccordionHeader-button[aria-expanded="false"]',
         '[data-testid*="accordion"] button[aria-expanded="false"]',
         '[data-testid*="module"] button[aria-expanded="false"]',
+        '[data-testid*="lesson"] button[aria-expanded="false"]',
         '.rc-CollapsibleLesson [aria-expanded="false"]',
         '.rc-ModuleSection [aria-expanded="false"]',
       ].join(", "),
@@ -158,19 +161,32 @@ function resolveAssignmentItemRow(link, allLessonLinks) {
 async function scanAndOpenAssignmentsByMode(mode = "challenge") {
   await expandAllModules();
 
-  const assignmentLinks = Array.from(
-    document.querySelectorAll(COURSE_QUIZ_LINK_SELECTOR),
+  const allLessonLinks = Array.from(
+    document.querySelectorAll(
+      `${COURSE_QUIZ_LINK_SELECTOR}, a[href*="/learn/"]`,
+    ),
   );
+
+  const assignmentLinks = allLessonLinks.filter((link) => {
+    const rawHref = (link.getAttribute("href") || "").toLowerCase();
+    if (!rawHref) return false;
+    if (
+      /\/(lecture|supplement|discussionprompt|gradedlti|ungradedlti|ungradedwidget|home|grades|resources|coursera-ai)(?:[/?#]|$)/.test(
+        rawHref,
+      )
+    ) {
+      return false;
+    }
+    return (
+      /\/(assignment-submission|quiz|exam|peer|assessments)\//.test(rawHref) ||
+      /\/learn\/[^/?#]+\/[^/?#]+\/[^/?#]+/.test(rawHref)
+    );
+  });
 
   if (assignmentLinks.length === 0) {
     return "⚠️ Không tìm thấy bài tập nào trên trang!";
   }
 
-  const allLessonLinks = Array.from(
-    document.querySelectorAll(
-      'a[href*="/learn/"], a[href*="/assignment-submission/"], a[href*="/quiz/"], a[href*="/exam/"]',
-    ),
-  );
   const scopeLinks =
     allLessonLinks.length >= assignmentLinks.length
       ? allLessonLinks
@@ -207,14 +223,25 @@ async function scanAndOpenAssignmentsByMode(mode = "challenge") {
     const isPracticeAssignment =
       combinedMeta.includes("bài tập thực hành") ||
       combinedMeta.includes("bài kiểm tra thực hành") ||
+      combinedMeta.includes("hoạt động thực hành") ||
       combinedMeta.includes("practice assignment") ||
       combinedMeta.includes("practice quiz") ||
       combinedMeta.includes("kiểm tra kiến thức của bạn") ||
       combinedMeta.includes("test your knowledge");
 
+    const isGradedAssignment =
+      combinedMeta.includes("bài tập được chấm điểm") ||
+      combinedMeta.includes("bài kiểm tra được chấm điểm") ||
+      combinedMeta.includes("bài đánh giá được chấm điểm") ||
+      combinedMeta.includes("bài tập chấm điểm") ||
+      combinedMeta.includes("graded assignment") ||
+      combinedMeta.includes("graded quiz") ||
+      combinedMeta.includes("graded assessment") ||
+      combinedMeta.includes("graded app item");
+
     const matchesRequestedMode =
       mode === "practice"
-        ? isPracticeAssignment && !isModuleChallenge
+        ? (isPracticeAssignment || isGradedAssignment) && !isModuleChallenge
         : isModuleChallenge;
 
     if (matchesRequestedMode) {
@@ -244,7 +271,7 @@ async function scanAndOpenAssignmentsByMode(mode = "challenge") {
 
   if (urlsToOpen.length === 0) {
     return mode === "practice"
-      ? "🎉 Tất cả Bài tập Thực hành trong khóa học này đã hoàn thành!"
+      ? "🎉 Tất cả Bài tập Thực hành & Bài được chấm điểm đã hoàn thành!"
       : "🎉 Tất cả bài Module Challenge trong khóa học này đã hoàn thành!";
   }
 
@@ -254,7 +281,7 @@ async function scanAndOpenAssignmentsByMode(mode = "challenge") {
   });
 
   return mode === "practice"
-    ? `🚀 Đã tìm thấy và mở ${urlsToOpen.length} Bài tập Thực hành!`
+    ? `🚀 Đã tìm thấy và mở ${urlsToOpen.length} bài Thực hành & Chấm điểm!`
     : `🚀 Đã tìm thấy và mở ${urlsToOpen.length} bài Module Challenge!`;
 }
 
@@ -1262,7 +1289,11 @@ function extractQuestionPrompt(block, optionsData = [], editorElem = null) {
 }
 
 async function handleAssignmentAutoRun(options = {}) {
-  if (!/\/(assignment-submission|quiz|exam)\//.test(window.location.href)) {
+  if (
+    !/\/(assignment-submission|quiz|exam|peer|assessments)\//.test(
+      window.location.href,
+    )
+  ) {
     return null;
   }
 
@@ -1286,7 +1317,7 @@ async function handleAssignmentAutoRun(options = {}) {
   }
 
   if (findQuestionBlocks().length === 0) {
-    const startBtn = await waitForElement(
+    let startBtn = await waitForElement(
       [
         'button[data-testid="CoverPageActionButton"]',
         'a[data-testid="CoverPageActionButton"]',
@@ -1294,6 +1325,10 @@ async function handleAssignmentAutoRun(options = {}) {
       ],
       startTimeout,
     );
+
+    if (!startBtn) {
+      startBtn = findRetakeOrStartButton();
+    }
 
     if (autoRunCancelled) return null;
 
@@ -1546,7 +1581,7 @@ function findRetakeOrStartButton() {
 
   return (
     buttons.find((b) =>
-      /^(thử lại|làm lại|làm lại bài|bắt đầu lại|tiếp tục|try again|retake|retake quiz|start again)$/i.test(
+      /^(bắt đầu|bắt đầu bài tập|làm bài|thử lại|làm lại|làm lại bài|bắt đầu lại|tiếp tục|nộp bài của tôi|start|start assignment|start quiz|resume|try again|retake|retake quiz|start again|my submission)$/i.test(
         normalizeViText(b.innerText || b.textContent || ""),
       ),
     ) || null

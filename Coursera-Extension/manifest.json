@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Coursera Auto Solver & Module Runner",
-  "version": "1.9",
+  "version": "2.0",
   "description": "Tự động giải bài tập, hoàn thành nhanh Lecture (Video), Reading Material và quét Module trên Coursera — Phát triển bởi Đoàn Văn Thiên Hoàng.",
   "author": "Đoàn Văn Thiên Hoàng",
   "icons": {

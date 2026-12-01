@@ -93,7 +93,7 @@ function enqueueSerialAiGeneration(taskFn) {
 }
 
 chrome.runtime.onInstalled.addListener(() => {
-  console.log("Coursera Solver Service Worker v1.9 Ready");
+  console.log("Coursera Solver Service Worker v2.0 Ready");
 });
 
 /**

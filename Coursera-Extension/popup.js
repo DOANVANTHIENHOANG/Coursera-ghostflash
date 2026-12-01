@@ -423,7 +423,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     batchPracticeBtn.addEventListener("click", async () => {
       await runBatchScanAction(
         "SCAN_AND_OPEN_PRACTICE_ASSIGNMENTS",
-        "🔍 Đang tìm kiếm các Bài tập Thực hành...",
+        "🔍 Đang tìm Bài tập Thực hành & Bài được chấm điểm...",
       );
     });
   }
